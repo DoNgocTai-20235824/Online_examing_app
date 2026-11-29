@@ -12,6 +12,7 @@
 
 #define DB_DEFAULT_PATH   "database/exam.db"
 #define DB_SCHEMA_PATH    "database/schema.sql"
+#define DB_SEED_PATH      "database/seed.sql"
 
 /**
  * @brief  Mở kết nối tới file CSDL; tạo mới nếu chưa tồn tại.

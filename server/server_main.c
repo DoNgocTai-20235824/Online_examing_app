@@ -242,7 +242,8 @@ static int setup_server_socket(int port){
 }
 
 int main(void){
-    if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0){
+    if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0 ||
+       db_exec_file(DB_SEED_PATH) != 0){
         fprintf(stderr, "[SERVER] Khong mo duoc CSDL. Hay chay server tu thu muc goc cua project.\n");
         return EXIT_FAILURE;
     }
