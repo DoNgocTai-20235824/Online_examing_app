@@ -19,6 +19,9 @@ typedef struct{
     int current_room_id;        // ID phòng thi hiện tại (-1 nếu chưa vào phòng)
     int is_authencated;         // Trạng thái xác thực (0: chưa, 1: rồi)
     pthread_mutex_t send_lock;  // Mutex bảo vệ việc gửi dữ liệu ra socket
+    pthread_t handler_tid;      // Thread phục vụ phiên này (dùng cho log)
+    int last_status;            // Mã kết quả của phản hồi gần nhất do handler_tid gửi
+                                // (-1 nếu request hiện tại chưa có phản hồi) — dùng cho log
 } ClientSession;
 
 /**
