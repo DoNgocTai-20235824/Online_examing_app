@@ -132,6 +132,19 @@ int db_load_questions(Question *out, int max_count, const char *difficulty){
     return (rc == SQLITE_ROW || rc == SQLITE_DONE) ? n : -1;
 }
 
+int db_get_random_questions(int count, const char *difficulty, Question *out){
+    if(count <= 0 || !out) return -1;
+    if(difficulty &&
+       strcmp(difficulty, "easy") != 0 &&
+       strcmp(difficulty, "medium") != 0 &&
+       strcmp(difficulty, "hard") != 0)
+        return -1;
+
+    /* db_load_questions đã chọn ngẫu nhiên bằng ORDER BY RANDOM() LIMIT,
+       mỗi id xuất hiện tối đa một lần nên không có câu trùng. */
+    return db_load_questions(out, count, difficulty);
+}
+
 int db_create_room(const char *name, int creator_id, int num_questions,
                    int duration_sec, int *out_room_id){
     if(!name || name[0] == '\0' || creator_id <= 0 ||

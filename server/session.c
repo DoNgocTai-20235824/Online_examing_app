@@ -23,6 +23,7 @@ ClientSession* session_create(int sockfd){
     session->is_authencated = 0;
     session->handler_tid = pthread_self();
     session->last_status = -1;
+    memset(&session->practice, 0, sizeof(session->practice));
 
     // 1. Khởi tạo Mutex cho khóa gửi (send_lock)
     if(pthread_mutex_init(&session->send_lock, NULL) != 0){
@@ -172,6 +173,8 @@ void session_logout(ClientSession* session){
     // Rời phòng: khi có module phòng thi (tuần 3-4) sẽ gọi hàm rời phòng
     // (chỉ khi phòng còn WAITING) trước khi đặt lại current_room_id.
     session->current_room_id = -1;
+    // Hủy lượt luyện tập dở dang để người đăng nhập sau không nộp thay được
+    memset(&session->practice, 0, sizeof(session->practice));
     pthread_mutex_unlock(&session_table_lock);
 }
 
