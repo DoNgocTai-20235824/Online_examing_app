@@ -54,4 +54,12 @@ int ui_logout(int sockfd);
  */
 int ui_create_room(int sockfd);
 
+/**
+ * @brief  Luyện tập: chọn số câu + độ khó, gửi OP_PRACTICE_REQ, làm bài trên
+ *         màn hình exam_run() (đếm ngược, sửa đáp án, nộp sớm), gửi
+ *         OP_PRACTICE_SUBMIT rồi hiển thị điểm và phần chữa bài.
+ * @return 0: đã xử lý xong; -1: mất kết nối.
+ */
+int ui_practice_screen(int sockfd);
+
 #endif

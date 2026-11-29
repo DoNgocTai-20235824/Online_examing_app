@@ -61,7 +61,7 @@ int main(int argc, char *argv[]){
             int choice = ui_read_choice();
             switch(choice){
                 case 1:
-                    printf("Chức năng đang được phát triển.\n");
+                    rc = ui_practice_screen(sockfd);
                     break;
                 case 2:
                     rc = ui_create_room(sockfd);
