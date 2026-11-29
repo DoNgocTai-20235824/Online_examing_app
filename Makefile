@@ -8,7 +8,7 @@ DB_OBJS = server/db/db.o server/db/hash.o server/db/db_query.o
 all: server_app client_app
 
 # Biên dịch Server
-server_app: server/server_main.o server/session.o server/account.o server/room.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
+server_app: server/server_main.o server/session.o server/logger.o server/account.o server/room.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS_SERVER)
 
 # Biên dịch Client
@@ -18,6 +18,9 @@ client_app: client/client_main.o client/client_net.o client/ui.o common/framing.
 # Phụ thuộc header của giao thức và message
 client/client_main.o server/server_main.o common/protocol.o: common/protocol.h
 server/room.o: server/room.h server/session.h server/db/db_query.h
+server/logger.o: server/logger.h common/protocol.h
+server/server_main.o: server/logger.h server/session.h
+server/session.o: server/session.h common/status.h
 common/message.o: common/message.c common/message.h common/protocol.h common/framing.h
 
 # Biên dịch file object
