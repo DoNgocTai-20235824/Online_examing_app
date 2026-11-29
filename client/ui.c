@@ -3,6 +3,7 @@
  * @brief   Cài đặt giao diện dòng lệnh phía client (xem ui.h).
  */
 #include "ui.h"
+#include "exam_ui.h"
 #include "client_net.h"
 #include "protocol.h"
 #include "status.h"
@@ -117,6 +118,7 @@ static const char *status_text(int code){
         case ST_ALREADY_LOGGED:  return "Tài khoản đang đăng nhập ở nơi khác.";
         case ST_NOT_LOGGED_IN:   return "Bạn chưa đăng nhập.";
         case ST_ROOM_BAD_STATE:  return "Bạn đang ở trong một phòng khác.";
+        case ST_SUBMIT_REJECTED: return "Bài nộp bị từ chối (đã hết giờ hoặc đã nộp rồi).";
         default:                 return "Lỗi không xác định từ server.";
     }
 }
@@ -288,4 +290,106 @@ int ui_create_room(int sockfd){
             printf("Mã phòng: %d\n", room_id);
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------
+ * Luyện tập
+ * ------------------------------------------------------------------ */
+
+#define PRACTICE_MAX_QUESTIONS 20   /* Khớp giới hạn phía server */
+
+int ui_practice_screen(int sockfd){
+    char line[32];
+    int count = 10;
+
+    printf("\n----- LUYỆN TẬP -----\n");
+    printf("Số câu hỏi (1-%d, Enter = 10): ", PRACTICE_MAX_QUESTIONS);
+    fflush(stdout);
+    int rc = ui_read_line(line, sizeof(line));
+    if(rc == -2) return 0;
+    if(rc != 0 || (line[0] && !parse_positive_int(line, 1, PRACTICE_MAX_QUESTIONS, &count))){
+        printf("[LỖI] Số câu hỏi phải là số nguyên từ 1 đến %d.\n", PRACTICE_MAX_QUESTIONS);
+        return 0;
+    }
+
+    printf("Độ khó: 1. Dễ  2. Trung bình  3. Khó  0. Tất cả (Enter = tất cả): ");
+    fflush(stdout);
+    rc = ui_read_line(line, sizeof(line));
+    if(rc == -2) return 0;
+    static const char *levels[] = {"all", "easy", "medium", "hard"};
+    int level = 0;
+    if(rc != 0 || (line[0] && !parse_positive_int(line, 0, 3, &level))){
+        printf("[LỖI] Hãy chọn 0, 1, 2 hoặc 3.\n");
+        return 0;
+    }
+
+    /* 1. Xin đề */
+    char payload[32];
+    snprintf(payload, sizeof(payload), "%d|%s", count, levels[level]);
+    char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
+    ExamQuestion *qs = malloc(sizeof(ExamQuestion) * PRACTICE_MAX_QUESTIONS);
+    if(!resp || !qs){
+        free(resp);
+        free(qs);
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+
+    int result = 0;
+    int code = client_request(sockfd, OP_PRACTICE_REQ, payload, resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        result = -1;
+        goto done;
+    }
+    if(code != ST_OK){
+        print_result(code, resp);
+        goto done;
+    }
+
+    int duration;
+    int n = exam_parse_questions(resp, qs, PRACTICE_MAX_QUESTIONS, &duration);
+    if(n <= 0){
+        printf("[LỖI] Đề nhận từ server không hợp lệ.\n");
+        goto done;
+    }
+
+    /* 2. Làm bài */
+    char answers[PRACTICE_MAX_QUESTIONS + 1];
+    ExamOutcome outcome = exam_run(qs, n, duration, answers);
+    if(outcome == EXAM_EOF) printf("\nKhông còn dữ liệu nhập, nộp phần bài đã làm.\n");
+
+    /* 3. Nộp bài */
+    code = client_request(sockfd, OP_PRACTICE_SUBMIT, answers, resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        result = -1;
+        goto done;
+    }
+    if(code != ST_OK){
+        print_result(code, resp);
+        goto done;
+    }
+
+    /* 4. Kết quả: "100|<điểm>|<tổng>|<đáp án đúng>" */
+    int score = 0, total = 0;
+    char key[PRACTICE_MAX_QUESTIONS + 1] = "";
+    if(sscanf(resp, "%*d|%d|%d|%20[A-D]", &score, &total, key) != 3 ||
+       total != n || (int)strlen(key) != n){
+        printf("[LỖI] Kết quả nhận từ server không hợp lệ: %s\n", resp);
+        goto done;
+    }
+
+    printf("\n========== KẾT QUẢ: %d/%d câu đúng (%.1f điểm) ==========\n",
+           score, total, total > 0 ? 10.0 * score / total : 0.0);
+    for(int i = 0; i < n; i++){
+        int ok = answers[i] == key[i];
+        printf("  Câu %2d: bạn chọn %c, đáp án %c  %s\n", i + 1,
+               answers[i] == '-' ? '-' : answers[i], key[i],
+               ok ? "[ĐÚNG]" : (answers[i] == '-' ? "[BỎ TRỐNG]" : "[SAI]"));
+        if(!ok) printf("          %s\n", qs[i].content);
+    }
+
+done:
+    free(resp);
+    free(qs);
+    return result;
 }

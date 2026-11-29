@@ -12,7 +12,7 @@ server_app: server/server_main.o server/session.o server/logger.o server/practic
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS_SERVER)
 
 # Biên dịch Client
-client_app: client/client_main.o client/client_net.o client/ui.o common/framing.o common/protocol.o common/message.o
+client_app: client/client_main.o client/client_net.o client/ui.o client/exam_ui.o common/framing.o common/protocol.o common/message.o
 	$(CC) $(CFLAGS) -o $@ $^
 
 # Phụ thuộc header của giao thức và message
@@ -21,6 +21,8 @@ server/room.o: server/room.h server/session.h server/db/db_query.h
 server/logger.o: server/logger.h common/protocol.h
 server/practice.o: server/practice.h server/grade.h server/session.h server/db/db_query.h common/status.h
 server/grade.o: server/grade.h
+client/ui.o: client/ui.h client/exam_ui.h
+client/exam_ui.o: client/exam_ui.h common/protocol.h
 server/server_main.o: server/logger.h server/practice.h server/session.h
 server/session.o: server/session.h common/status.h
 common/message.o: common/message.c common/message.h common/protocol.h common/framing.h
