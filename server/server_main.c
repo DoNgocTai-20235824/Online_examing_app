@@ -86,6 +86,9 @@ static void* client_handler(void* arg){
             case OP_PRACTICE_REQ:
                 handle_practice_req(session, payload_buf);
                 break;
+            case OP_PRACTICE_SUBMIT:
+                handle_practice_submit(session, payload_buf);
+                break;
             case OP_SUBMIT_EXAM:
                 handle_submit_exam(session, payload_buf);
                 break;
