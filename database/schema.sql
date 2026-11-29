@@ -54,10 +54,4 @@ CREATE TABLE IF NOT EXISTS results (
     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Dữ liệu khởi tạo phục vụ kiểm thử
-INSERT OR IGNORE INTO questions (id, content, option_a, option_b, option_c, option_d, answer, difficulty, topic) VALUES
-(1, 'TCP hoạt động ở tầng nào của mô hình OSI?', 'Tầng 2', 'Tầng 3', 'Tầng 4', 'Tầng 7', 'C', 'easy', 'network'),
-(2, 'Cổng mặc định của HTTP là?', '21', '80', '443', '8080', 'B', 'easy', 'network'),
-(3, 'Hàm nào dùng để chuyển số nguyên 32 bit sang thứ tự byte mạng?', 'htons', 'ntohl', 'htonl', 'inet_pton', 'C', 'medium', 'socket'),
-(4, 'Hàm accept() trả về giá trị gì khi thành công?', 'Địa chỉ IP client', 'Socket descriptor mới', 'Số byte nhận', '0', 'B', 'medium', 'socket'),
-(5, 'Giao thức nào không hướng kết nối?', 'TCP', 'UDP', 'FTP', 'SMTP', 'B', 'easy', 'network');
+-- Dữ liệu câu hỏi nằm ở database/seed.sql (server chạy file đó sau schema.sql)
