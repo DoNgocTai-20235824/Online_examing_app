@@ -15,13 +15,13 @@
 #include "db/db.h"
 #include "room.h"
 #include "logger.h"
+#include "practice.h"
 
 static void handle_create_room(ClientSession *session, const char *payload);
 static int parse_decimal_field(const char *text, int *out);
 static void handle_list_rooms(ClientSession *session);
 static void handle_join_room(ClientSession *session, const char *payload);
 static void handle_submit_exam(ClientSession *session, const char *payload);
-static void handle_practice_req(ClientSession *session, const char *payload);
 
 static void* client_handler(void* arg){
     int connfd = *((int*)arg);
@@ -201,11 +201,6 @@ static void handle_list_rooms(ClientSession *session){
 static void handle_join_room(ClientSession *session, const char *payload){
     printf("[ROOM] Handling JOIN_ROOM: %s\n", payload);
     reply(session, OP_JOIN_ROOM, "JOIN_SUCCESS", 13);
-}
-
-static void handle_practice_req(ClientSession *session, const char *payload){
-    printf("[PRACTICE] Handling PRACTICE_REQ: %s\n", payload);
-    reply(session, OP_PRACTICE_REQ, "QUESTION_DATA_HERE", 19);
 }
 
 static void handle_submit_exam(ClientSession *session, const char *payload){
