@@ -1,18 +1,19 @@
 #include "practice.h"
 #include "protocol.h"
 #include "status.h"
+#include "grade.h"
 #include "db/db_query.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 /* Gửi phản hồi ngắn dạng "<mã>|<thông báo>" */
-static void send_status(ClientSession *s, int code, const char *text){
+static void send_status(ClientSession *s, uint16_t op, int code, const char *text){
     char buf[128];
     int n = snprintf(buf, sizeof(buf), "%d|%s", code, text);
     if(n < 0) return;
     if((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
-    reply(s, OP_PRACTICE_REQ, buf, (uint32_t)n);
+    reply(s, op, buf, (uint32_t)n);
 }
 
 /* Chuỗi chỉ gồm chữ số, giá trị trong [min, max] */
@@ -68,14 +69,14 @@ void handle_practice_req(ClientSession *s, const char *payload){
     int count;
     const char *difficulty;
     if(!parse_practice_payload(payload, &count, &difficulty)){
-        send_status(s, ST_BAD_REQUEST, "Expected [count][|easy|medium|hard|all]");
+        send_status(s, OP_PRACTICE_REQ, ST_BAD_REQUEST, "Expected [count][|easy|medium|hard|all]");
         return;
     }
 
     Question qs[PRACTICE_MAX_QUESTIONS];
     int got = db_get_random_questions(count, difficulty, qs);
     if(got < 0){
-        send_status(s, ST_UNKNOWN_ERROR, "Server error");
+        send_status(s, OP_PRACTICE_REQ, ST_UNKNOWN_ERROR, "Server error");
         return;
     }
 
@@ -107,7 +108,7 @@ void handle_practice_req(ClientSession *s, const char *payload){
 
     if(sent == 0){
         s->practice.active = 0;
-        send_status(s, ST_UNKNOWN_ERROR, "No questions available");
+        send_status(s, OP_PRACTICE_REQ, ST_UNKNOWN_ERROR, "No questions available");
         return;
     }
 
@@ -121,11 +122,56 @@ void handle_practice_req(ClientSession *s, const char *payload){
                             ST_OK, sent, duration, body);
     if(resp_len < 0 || resp_len > MAX_PAYLOAD_SIZE){
         s->practice.active = 0;
-        send_status(s, ST_UNKNOWN_ERROR, "Server error");
+        send_status(s, OP_PRACTICE_REQ, ST_UNKNOWN_ERROR, "Server error");
         return;
     }
     reply(s, OP_PRACTICE_REQ, resp, (uint32_t)resp_len);
 
     printf("[PRACTICE] %s user=%s nhan %d cau (%s), thoi gian %ds\n",
            s->ip, s->username, sent, difficulty ? difficulty : "all", duration);
+}
+
+void handle_practice_submit(ClientSession *s, const char *payload){
+    PracticeState *p = &s->practice;
+
+    // 1. Phải có lượt luyện tập đang mở (đã xin đề và chưa nộp)
+    if(!p->active){
+        send_status(s, OP_PRACTICE_SUBMIT, ST_SUBMIT_REJECTED, "No active practice");
+        return;
+    }
+
+    // 2. Kiểm tra hạn nộp; quá hạn thì kết thúc lượt, không chấm
+    time_t now = time(NULL);
+    if(now > p->deadline + PRACTICE_GRACE_SEC){
+        p->active = 0;
+        send_status(s, OP_PRACTICE_SUBMIT, ST_SUBMIT_REJECTED, "Time is up");
+        printf("[PRACTICE] %s user=%s nop tre %lds -> tu choi\n",
+               s->ip, s->username, (long)(now - p->deadline));
+        return;
+    }
+
+    // 3. Chấm bằng grade() dùng chung; sai định dạng thì cho nộp lại
+    int score = grade(p->answers, payload, p->count);
+    if(score < 0){
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Expected %d answers (A-D or -)", p->count);
+        send_status(s, OP_PRACTICE_SUBMIT, ST_BAD_REQUEST, msg);
+        return;
+    }
+
+    // 4. Trả điểm kèm đáp án đúng để client hiển thị phần chữa bài
+    char key[PRACTICE_MAX_QUESTIONS + 1];
+    memcpy(key, p->answers, (size_t)p->count);
+    key[p->count] = '\0';
+
+    char resp[64];
+    int n = snprintf(resp, sizeof(resp), "%d|%d|%d|%s", ST_OK, score, p->count, key);
+    p->active = 0;          // Mỗi đề chỉ được nộp một lần
+    if(n < 0 || (size_t)n >= sizeof(resp)){
+        send_status(s, OP_PRACTICE_SUBMIT, ST_UNKNOWN_ERROR, "Server error");
+        return;
+    }
+    reply(s, OP_PRACTICE_SUBMIT, resp, (uint32_t)n);
+
+    printf("[PRACTICE] %s user=%s nop bai: %d/%d\n", s->ip, s->username, score, p->count);
 }
