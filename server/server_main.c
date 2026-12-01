@@ -196,9 +196,41 @@ static int parse_decimal_field(const char *text, int *out){
     return 1;
 }
 
+/**
+ * Xử lý Opcode OP_LIST_ROOMS (Opcode 4), payload rỗng.
+ * Phản hồi: "100|<so_phong>\n" rồi mỗi phòng một dòng
+ *           "id|ten|chu_phong|so_nguoi|trang_thai\n"
+ *           với trang_thai là WAITING / RUNNING / FINISHED.
+ */
 static void handle_list_rooms(ClientSession *session){
-    printf("[ROOM] Handling LIST_ROOMS\n");
-    reply(session, OP_LIST_ROOMS, "ROOM_101: NOT_STARTED", 21);
+    /* Chừa 32 byte cho dòng đầu "100|<so_phong>\n" */
+    enum { HEADER_CAP = 32 };
+    char response[MAX_PAYLOAD_SIZE + 1];
+    char *body = response + HEADER_CAP;
+    size_t body_len = 0;
+    int count = room_format_list(body, MAX_PAYLOAD_SIZE + 1 - HEADER_CAP,
+                                 &body_len);
+    if(count < 0){
+        reply(session, OP_LIST_ROOMS, "999|Could not list rooms",
+              sizeof("999|Could not list rooms") - 1);
+        return;
+    }
+
+    char header[HEADER_CAP];
+    int header_len = snprintf(header, sizeof(header), "%d|%d\n", ST_OK, count);
+    if(header_len < 0 || header_len >= HEADER_CAP){
+        reply(session, OP_LIST_ROOMS, "999|Could not list rooms",
+              sizeof("999|Could not list rooms") - 1);
+        return;
+    }
+    /* Dời phần thân lên sát sau dòng đầu */
+    memmove(response + header_len, body, body_len);
+    memcpy(response, header, (size_t)header_len);
+    size_t response_len = (size_t)header_len + body_len;
+    response[response_len] = '\0';
+
+    reply(session, OP_LIST_ROOMS, response, (uint32_t)response_len);
+    printf("[ROOM] %s listed %d room(s)\n", session->username, count);
 }
 
 static void handle_join_room(ClientSession *session, const char *payload){
