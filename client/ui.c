@@ -293,6 +293,162 @@ int ui_create_room(int sockfd){
 }
 
 /* ------------------------------------------------------------------
+ * Danh sách phòng
+ * ------------------------------------------------------------------ */
+
+/* Độ rộng các cột (tính theo số ký tự hiển thị, không phải số byte) */
+#define COL_ID      5
+#define COL_NAME    24
+#define COL_OWNER   16
+#define COL_MEMBERS 8
+#define COL_STATE   12
+
+/* Trạng thái server gửi -> chữ hiển thị */
+static const char *room_state_text(const char *state){
+    if(strcmp(state, "WAITING") == 0)  return "Đang chờ";
+    if(strcmp(state, "RUNNING") == 0)  return "Đang thi";
+    if(strcmp(state, "FINISHED") == 0) return "Đã kết thúc";
+    return state;
+}
+
+/* Số ký tự hiển thị của chuỗi UTF-8 (đếm byte không phải byte nối 10xxxxxx) */
+static size_t utf8_width(const char *s, size_t nbytes){
+    size_t w = 0;
+    for(size_t i = 0; i < nbytes && s[i]; i++)
+        if(((unsigned char)s[i] & 0xC0) != 0x80) w++;
+    return w;
+}
+
+/* Vị trí byte sau `chars` ký tự đầu tiên của chuỗi UTF-8 */
+static size_t utf8_prefix_bytes(const char *s, size_t chars){
+    size_t i = 0, w = 0;
+    while(s[i]){
+        if(((unsigned char)s[i] & 0xC0) != 0x80){
+            if(w == chars) break;
+            w++;
+        }
+        i++;
+    }
+    return i;
+}
+
+/* In một ô rộng `width` ký tự: căn trái (hoặc phải), dài quá thì cắt và thêm "..." */
+static void print_cell(const char *text, size_t width, int align_right){
+    size_t len = strlen(text);
+    size_t w = utf8_width(text, len);
+    size_t shown_bytes = len;
+    int ellipsis = 0;
+    if(w > width){
+        shown_bytes = utf8_prefix_bytes(text, width - 3);
+        w = width;
+        ellipsis = 1;
+    }
+    size_t pad = width - w;
+    if(align_right) printf("%*s", (int)pad, "");
+    printf("%.*s%s", (int)shown_bytes, text, ellipsis ? "..." : "");
+    if(!align_right) printf("%*s", (int)pad, "");
+}
+
+static void print_room_row(const char *id, const char *name, const char *owner,
+                           const char *members, const char *state){
+    printf("  ");
+    print_cell(id, COL_ID, 1);
+    printf("  ");
+    print_cell(name, COL_NAME, 0);
+    printf("  ");
+    print_cell(owner, COL_OWNER, 0);
+    printf("  ");
+    print_cell(members, COL_MEMBERS, 1);
+    printf("  %s\n", state);            /* Cột cuối: không cần đệm */
+}
+
+static void print_room_separator(void){
+    static const size_t cols[] = {COL_ID, COL_NAME, COL_OWNER, COL_MEMBERS, COL_STATE};
+    printf("  ");
+    for(size_t c = 0; c < sizeof(cols) / sizeof(cols[0]); c++){
+        for(size_t i = 0; i < cols[c]; i++) putchar('-');
+        if(c + 1 < sizeof(cols) / sizeof(cols[0])) printf("  ");
+    }
+    printf("\n");
+}
+
+/* Tách một dòng "id|ten|chu_phong|so_nguoi|trang_thai" (sửa tại chỗ) */
+static int split_room_line(char *line, char *fields[5]){
+    for(int i = 0; i < 5; i++){
+        fields[i] = line;
+        char *sep = strchr(line, '|');
+        if(i < 4){
+            if(!sep) return 0;
+            *sep = '\0';
+            line = sep + 1;
+        } else if(sep){
+            return 0;                   /* Thừa trường */
+        }
+    }
+    return 1;
+}
+
+int ui_list_rooms(int sockfd){
+    char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
+    if(!resp){
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+
+    int code = client_request(sockfd, OP_LIST_ROOMS, NULL, resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        free(resp);
+        return -1;
+    }
+
+    printf("\n----- DANH SÁCH PHÒNG -----\n");
+    if(code != ST_OK){
+        print_result(code, resp);
+        free(resp);
+        return 0;
+    }
+
+    /* Dòng đầu: "100|<so_phong>" */
+    char *line = resp;
+    char *next = strchr(line, '\n');
+    if(next) *next++ = '\0';
+    int count = 0;
+    if(sscanf(line, "%*d|%d", &count) != 1 || count < 0){
+        printf("[LỖI] Danh sách phòng nhận từ server không hợp lệ.\n");
+        free(resp);
+        return 0;
+    }
+    if(count == 0){
+        printf("Chưa có phòng thi nào.\n");
+        free(resp);
+        return 0;
+    }
+
+    print_room_row("Mã", "Tên phòng", "Chủ phòng", "Số người", "Trạng thái");
+    print_room_separator();
+
+    int shown = 0;
+    while(next && *next){
+        line = next;
+        next = strchr(line, '\n');
+        if(next) *next++ = '\0';
+        if(line[0] == '\0') continue;
+
+        char *f[5];
+        if(!split_room_line(line, f)){
+            printf("  (bỏ qua dòng không hợp lệ)\n");
+            continue;
+        }
+        print_room_row(f[0], f[1], f[2], f[3], room_state_text(f[4]));
+        shown++;
+    }
+    printf("Tổng: %d phòng.\n", shown);
+
+    free(resp);
+    return 0;
+}
+
+/* ------------------------------------------------------------------
  * Luyện tập
  * ------------------------------------------------------------------ */
 
