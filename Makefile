@@ -3,6 +3,7 @@ CFLAGS = -Wall -Wextra -Icommon -pthread
 LDLIBS_SERVER = -lsqlite3
 
 DB_OBJS = server/db/db.o server/db/hash.o server/db/db_query.o
+ROOM_CONCURRENCY_TEST = tests/test_room_concurrency
 
 # Các mục tiêu
 all: server_app client_app
@@ -10,6 +11,12 @@ all: server_app client_app
 # Biên dịch Server
 server_app: server/server_main.o server/session.o server/logger.o server/practice.o server/grade.o server/account.o server/room.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS_SERVER)
+
+$(ROOM_CONCURRENCY_TEST): tests/test_room_concurrency.c server/room.c server/room.h server/session.h server/db/db_query.h database/schema.sql $(DB_OBJS)
+	$(CC) $(CFLAGS) -Iserver -Iserver/db -o $@ tests/test_room_concurrency.c server/room.c $(DB_OBJS) $(LDLIBS_SERVER)
+
+test-room-concurrency: $(ROOM_CONCURRENCY_TEST)
+	./$(ROOM_CONCURRENCY_TEST)
 
 # Biên dịch Client
 client_app: client/client_main.o client/client_net.o client/ui.o client/exam_ui.o common/framing.o common/protocol.o common/message.o
@@ -32,6 +39,6 @@ common/message.o: common/message.c common/message.h common/protocol.h common/fra
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app
+	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST)
 
-.PHONY: all clean
+.PHONY: all clean test-room-concurrency
