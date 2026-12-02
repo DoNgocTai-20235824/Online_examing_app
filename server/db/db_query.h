@@ -78,6 +78,17 @@ int db_check_login(const char *username, const char *password);
 int db_load_questions(Question *out, int max_count, const char *difficulty);
 
 /**
+ * @brief  Lấy ngẫu nhiên count câu hỏi khác nhau (dùng cho luyện tập / phòng thi).
+ *         Đáp án đúng được nạp vào out[i].answer — KHÔNG được gửi cho client.
+ * @param  count       Số câu cần lấy (> 0).
+ * @param  difficulty  "easy" | "medium" | "hard", hoặc NULL để lấy mọi mức độ.
+ * @param  out         Mảng nhận kết quả (kích thước >= count).
+ * @return Số câu thực tế lấy được (có thể < count nếu ngân hàng không đủ);
+ *         -1 nếu tham số không hợp lệ hoặc lỗi CSDL.
+ */
+int db_get_random_questions(int count, const char *difficulty, Question *out);
+
+/**
  * @brief Tạo phòng thi trong bảng rooms.
  * @param name Tên phòng.
  * @param creator_id ID tài khoản tạo phòng.

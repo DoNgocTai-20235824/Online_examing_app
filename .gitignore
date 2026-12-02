@@ -2,3 +2,4 @@
 server_app
 client_app
 database/*.db
+server.log

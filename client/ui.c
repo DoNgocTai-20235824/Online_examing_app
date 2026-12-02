@@ -3,6 +3,7 @@
  * @brief   Cài đặt giao diện dòng lệnh phía client (xem ui.h).
  */
 #include "ui.h"
+#include "exam_ui.h"
 #include "client_net.h"
 #include "protocol.h"
 #include "status.h"
@@ -117,6 +118,7 @@ static const char *status_text(int code){
         case ST_ALREADY_LOGGED:  return "Tài khoản đang đăng nhập ở nơi khác.";
         case ST_NOT_LOGGED_IN:   return "Bạn chưa đăng nhập.";
         case ST_ROOM_BAD_STATE:  return "Bạn đang ở trong một phòng khác.";
+        case ST_SUBMIT_REJECTED: return "Bài nộp bị từ chối (đã hết giờ hoặc đã nộp rồi).";
         default:                 return "Lỗi không xác định từ server.";
     }
 }
@@ -288,4 +290,262 @@ int ui_create_room(int sockfd){
             printf("Mã phòng: %d\n", room_id);
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------
+ * Danh sách phòng
+ * ------------------------------------------------------------------ */
+
+/* Độ rộng các cột (tính theo số ký tự hiển thị, không phải số byte) */
+#define COL_ID      5
+#define COL_NAME    24
+#define COL_OWNER   16
+#define COL_MEMBERS 8
+#define COL_STATE   12
+
+/* Trạng thái server gửi -> chữ hiển thị */
+static const char *room_state_text(const char *state){
+    if(strcmp(state, "WAITING") == 0)  return "Đang chờ";
+    if(strcmp(state, "RUNNING") == 0)  return "Đang thi";
+    if(strcmp(state, "FINISHED") == 0) return "Đã kết thúc";
+    return state;
+}
+
+/* Số ký tự hiển thị của chuỗi UTF-8 (đếm byte không phải byte nối 10xxxxxx) */
+static size_t utf8_width(const char *s, size_t nbytes){
+    size_t w = 0;
+    for(size_t i = 0; i < nbytes && s[i]; i++)
+        if(((unsigned char)s[i] & 0xC0) != 0x80) w++;
+    return w;
+}
+
+/* Vị trí byte sau `chars` ký tự đầu tiên của chuỗi UTF-8 */
+static size_t utf8_prefix_bytes(const char *s, size_t chars){
+    size_t i = 0, w = 0;
+    while(s[i]){
+        if(((unsigned char)s[i] & 0xC0) != 0x80){
+            if(w == chars) break;
+            w++;
+        }
+        i++;
+    }
+    return i;
+}
+
+/* In một ô rộng `width` ký tự: căn trái (hoặc phải), dài quá thì cắt và thêm "..." */
+static void print_cell(const char *text, size_t width, int align_right){
+    size_t len = strlen(text);
+    size_t w = utf8_width(text, len);
+    size_t shown_bytes = len;
+    int ellipsis = 0;
+    if(w > width){
+        shown_bytes = utf8_prefix_bytes(text, width - 3);
+        w = width;
+        ellipsis = 1;
+    }
+    size_t pad = width - w;
+    if(align_right) printf("%*s", (int)pad, "");
+    printf("%.*s%s", (int)shown_bytes, text, ellipsis ? "..." : "");
+    if(!align_right) printf("%*s", (int)pad, "");
+}
+
+static void print_room_row(const char *id, const char *name, const char *owner,
+                           const char *members, const char *state){
+    printf("  ");
+    print_cell(id, COL_ID, 1);
+    printf("  ");
+    print_cell(name, COL_NAME, 0);
+    printf("  ");
+    print_cell(owner, COL_OWNER, 0);
+    printf("  ");
+    print_cell(members, COL_MEMBERS, 1);
+    printf("  %s\n", state);            /* Cột cuối: không cần đệm */
+}
+
+static void print_room_separator(void){
+    static const size_t cols[] = {COL_ID, COL_NAME, COL_OWNER, COL_MEMBERS, COL_STATE};
+    printf("  ");
+    for(size_t c = 0; c < sizeof(cols) / sizeof(cols[0]); c++){
+        for(size_t i = 0; i < cols[c]; i++) putchar('-');
+        if(c + 1 < sizeof(cols) / sizeof(cols[0])) printf("  ");
+    }
+    printf("\n");
+}
+
+/* Tách một dòng "id|ten|chu_phong|so_nguoi|trang_thai" (sửa tại chỗ) */
+static int split_room_line(char *line, char *fields[5]){
+    for(int i = 0; i < 5; i++){
+        fields[i] = line;
+        char *sep = strchr(line, '|');
+        if(i < 4){
+            if(!sep) return 0;
+            *sep = '\0';
+            line = sep + 1;
+        } else if(sep){
+            return 0;                   /* Thừa trường */
+        }
+    }
+    return 1;
+}
+
+int ui_list_rooms(int sockfd){
+    char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
+    if(!resp){
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+
+    int code = client_request(sockfd, OP_LIST_ROOMS, NULL, resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        free(resp);
+        return -1;
+    }
+
+    printf("\n----- DANH SÁCH PHÒNG -----\n");
+    if(code != ST_OK){
+        print_result(code, resp);
+        free(resp);
+        return 0;
+    }
+
+    /* Dòng đầu: "100|<so_phong>" */
+    char *line = resp;
+    char *next = strchr(line, '\n');
+    if(next) *next++ = '\0';
+    int count = 0;
+    if(sscanf(line, "%*d|%d", &count) != 1 || count < 0){
+        printf("[LỖI] Danh sách phòng nhận từ server không hợp lệ.\n");
+        free(resp);
+        return 0;
+    }
+    if(count == 0){
+        printf("Chưa có phòng thi nào.\n");
+        free(resp);
+        return 0;
+    }
+
+    print_room_row("Mã", "Tên phòng", "Chủ phòng", "Số người", "Trạng thái");
+    print_room_separator();
+
+    int shown = 0;
+    while(next && *next){
+        line = next;
+        next = strchr(line, '\n');
+        if(next) *next++ = '\0';
+        if(line[0] == '\0') continue;
+
+        char *f[5];
+        if(!split_room_line(line, f)){
+            printf("  (bỏ qua dòng không hợp lệ)\n");
+            continue;
+        }
+        print_room_row(f[0], f[1], f[2], f[3], room_state_text(f[4]));
+        shown++;
+    }
+    printf("Tổng: %d phòng.\n", shown);
+
+    free(resp);
+    return 0;
+}
+
+/* ------------------------------------------------------------------
+ * Luyện tập
+ * ------------------------------------------------------------------ */
+
+#define PRACTICE_MAX_QUESTIONS 20   /* Khớp giới hạn phía server */
+
+int ui_practice_screen(int sockfd){
+    char line[32];
+    int count = 10;
+
+    printf("\n----- LUYỆN TẬP -----\n");
+    printf("Số câu hỏi (1-%d, Enter = 10): ", PRACTICE_MAX_QUESTIONS);
+    fflush(stdout);
+    int rc = ui_read_line(line, sizeof(line));
+    if(rc == -2) return 0;
+    if(rc != 0 || (line[0] && !parse_positive_int(line, 1, PRACTICE_MAX_QUESTIONS, &count))){
+        printf("[LỖI] Số câu hỏi phải là số nguyên từ 1 đến %d.\n", PRACTICE_MAX_QUESTIONS);
+        return 0;
+    }
+
+    printf("Độ khó: 1. Dễ  2. Trung bình  3. Khó  0. Tất cả (Enter = tất cả): ");
+    fflush(stdout);
+    rc = ui_read_line(line, sizeof(line));
+    if(rc == -2) return 0;
+    static const char *levels[] = {"all", "easy", "medium", "hard"};
+    int level = 0;
+    if(rc != 0 || (line[0] && !parse_positive_int(line, 0, 3, &level))){
+        printf("[LỖI] Hãy chọn 0, 1, 2 hoặc 3.\n");
+        return 0;
+    }
+
+    /* 1. Xin đề */
+    char payload[32];
+    snprintf(payload, sizeof(payload), "%d|%s", count, levels[level]);
+    char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
+    ExamQuestion *qs = malloc(sizeof(ExamQuestion) * PRACTICE_MAX_QUESTIONS);
+    if(!resp || !qs){
+        free(resp);
+        free(qs);
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+
+    int result = 0;
+    int code = client_request(sockfd, OP_PRACTICE_REQ, payload, resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        result = -1;
+        goto done;
+    }
+    if(code != ST_OK){
+        print_result(code, resp);
+        goto done;
+    }
+
+    int duration;
+    int n = exam_parse_questions(resp, qs, PRACTICE_MAX_QUESTIONS, &duration);
+    if(n <= 0){
+        printf("[LỖI] Đề nhận từ server không hợp lệ.\n");
+        goto done;
+    }
+
+    /* 2. Làm bài */
+    char answers[PRACTICE_MAX_QUESTIONS + 1];
+    ExamOutcome outcome = exam_run(qs, n, duration, answers);
+    if(outcome == EXAM_EOF) printf("\nKhông còn dữ liệu nhập, nộp phần bài đã làm.\n");
+
+    /* 3. Nộp bài */
+    code = client_request(sockfd, OP_PRACTICE_SUBMIT, answers, resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        result = -1;
+        goto done;
+    }
+    if(code != ST_OK){
+        print_result(code, resp);
+        goto done;
+    }
+
+    /* 4. Kết quả: "100|<điểm>|<tổng>|<đáp án đúng>" */
+    int score = 0, total = 0;
+    char key[PRACTICE_MAX_QUESTIONS + 1] = "";
+    if(sscanf(resp, "%*d|%d|%d|%20[A-D]", &score, &total, key) != 3 ||
+       total != n || (int)strlen(key) != n){
+        printf("[LỖI] Kết quả nhận từ server không hợp lệ: %s\n", resp);
+        goto done;
+    }
+
+    printf("\n========== KẾT QUẢ: %d/%d câu đúng (%.1f điểm) ==========\n",
+           score, total, total > 0 ? 10.0 * score / total : 0.0);
+    for(int i = 0; i < n; i++){
+        int ok = answers[i] == key[i];
+        printf("  Câu %2d: bạn chọn %c, đáp án %c  %s\n", i + 1,
+               answers[i] == '-' ? '-' : answers[i], key[i],
+               ok ? "[ĐÚNG]" : (answers[i] == '-' ? "[BỎ TRỐNG]" : "[SAI]"));
+        if(!ok) printf("          %s\n", qs[i].content);
+    }
+
+done:
+    free(resp);
+    free(qs);
+    return result;
 }

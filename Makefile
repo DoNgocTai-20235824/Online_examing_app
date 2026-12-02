@@ -11,7 +11,7 @@ ROOM_START_TEST = tests/test_room_start
 all: server_app client_app
 
 # Biên dịch Server
-server_app: server/server_main.o server/session.o server/account.o server/room.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
+server_app: server/server_main.o server/session.o server/logger.o server/practice.o server/grade.o server/account.o server/room.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS_SERVER)
 
 $(ROOM_CONCURRENCY_TEST): tests/test_room_concurrency.c server/room.c server/room.h server/session.h server/db/db_query.h database/schema.sql $(DB_OBJS)
@@ -33,13 +33,22 @@ test-room-start: $(ROOM_START_TEST)
 	./$(ROOM_START_TEST)
 
 # Biên dịch Client
-client_app: client/client_main.o client/client_net.o client/ui.o common/framing.o common/protocol.o common/message.o
+client_app: client/client_main.o client/client_net.o client/ui.o client/exam_ui.o common/framing.o common/protocol.o common/message.o
 	$(CC) $(CFLAGS) -o $@ $^
 
 # Phụ thuộc header của giao thức và message
 client/client_main.o server/server_main.o common/protocol.o: common/protocol.h
 server/server_main.o: server/room.h server/session.h server/account.h common/status.h
 server/room.o: server/room.h server/session.h server/db/db_query.h common/status.h
+server/server_main.o: server/room.h server/session.h server/account.h
+server/room.o: server/room.h server/session.h server/db/db_query.h
+server/logger.o: server/logger.h common/protocol.h
+server/practice.o: server/practice.h server/grade.h server/session.h server/db/db_query.h common/status.h
+server/grade.o: server/grade.h
+client/ui.o: client/ui.h client/exam_ui.h
+client/exam_ui.o: client/exam_ui.h common/protocol.h
+server/server_main.o: server/logger.h server/practice.h server/session.h
+server/session.o: server/session.h common/status.h
 common/message.o: common/message.c common/message.h common/protocol.h common/framing.h
 
 # Biên dịch file object

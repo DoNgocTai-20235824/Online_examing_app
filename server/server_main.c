@@ -14,6 +14,8 @@
 #include "account.h"
 #include "db/db.h"
 #include "room.h"
+#include "logger.h"
+#include "practice.h"
 
 static void handle_create_room(ClientSession *session, const char *payload);
 static int parse_decimal_field(const char *text, int *out);
@@ -21,7 +23,6 @@ static void handle_list_rooms(ClientSession *session);
 static void handle_join_room(ClientSession *session, const char *payload);
 static void handle_start_exam(ClientSession *session, const char *payload);
 static void handle_submit_exam(ClientSession *session, const char *payload);
-static void handle_practice_req(ClientSession *session, const char *payload);
 
 static void* client_handler(void* arg){
     int connfd = *((int*)arg);
@@ -50,11 +51,18 @@ static void* client_handler(void* arg){
 
         printf("[SERVER Thread %lu] Recv Opcode: %d, Length: %u\n",
                (unsigned long)pthread_self(), hdr.opcode, hdr.payload_len);
+
+        // Chuẩn bị ghi log: giữ lại username trước khi xử lý (LOGOUT sẽ xóa nó)
+        char user_before[sizeof(session->username)];
+        snprintf(user_before, sizeof(user_before), "%s", session->username);
+        session->last_status = -1;
+
         int perm = check_permission(session, hdr.opcode);
         if(perm == 204){
             printf("[SECURITY] Client fd = %d bị từ chối Opcode %d: Chưa đăng nhập (204)\n", session->sockfd, hdr.opcode);
             char err_msg[] = "204|Not logged in";
             reply(session, hdr.opcode, err_msg, sizeof(err_msg) - 1);
+            log_request(session->ip, user_before, hdr.opcode, session->last_status);
             continue; // Bỏ qua switch, quay lại chờ request tiếp theo
         }
         switch(hdr.opcode){
@@ -82,6 +90,9 @@ static void* client_handler(void* arg){
             case OP_PRACTICE_REQ:
                 handle_practice_req(session, payload_buf);
                 break;
+            case OP_PRACTICE_SUBMIT:
+                handle_practice_submit(session, payload_buf);
+                break;
             case OP_SUBMIT_EXAM:
                 handle_submit_exam(session, payload_buf);
                 break;
@@ -94,6 +105,11 @@ static void* client_handler(void* arg){
                 reply(session, OP_ERROR, "UNKNOWN_OPCODE", 15);
                 break;
         }
+
+        // Ghi log request: sau LOGIN thì lấy user mới, sau LOGOUT thì lấy user cũ
+        log_request(session->ip,
+                    session->username[0] ? session->username : user_before,
+                    hdr.opcode, session->last_status);
     }
 
     room_leave(session);
@@ -186,9 +202,41 @@ static int parse_decimal_field(const char *text, int *out){
     return 1;
 }
 
+/**
+ * Xử lý Opcode OP_LIST_ROOMS (Opcode 4), payload rỗng.
+ * Phản hồi: "100|<so_phong>\n" rồi mỗi phòng một dòng
+ *           "id|ten|chu_phong|so_nguoi|trang_thai\n"
+ *           với trang_thai là WAITING / RUNNING / FINISHED.
+ */
 static void handle_list_rooms(ClientSession *session){
-    printf("[ROOM] Handling LIST_ROOMS\n");
-    reply(session, OP_LIST_ROOMS, "ROOM_101: NOT_STARTED", 21);
+    /* Chừa 32 byte cho dòng đầu "100|<so_phong>\n" */
+    enum { HEADER_CAP = 32 };
+    char response[MAX_PAYLOAD_SIZE + 1];
+    char *body = response + HEADER_CAP;
+    size_t body_len = 0;
+    int count = room_format_list(body, MAX_PAYLOAD_SIZE + 1 - HEADER_CAP,
+                                 &body_len);
+    if(count < 0){
+        reply(session, OP_LIST_ROOMS, "999|Could not list rooms",
+              sizeof("999|Could not list rooms") - 1);
+        return;
+    }
+
+    char header[HEADER_CAP];
+    int header_len = snprintf(header, sizeof(header), "%d|%d\n", ST_OK, count);
+    if(header_len < 0 || header_len >= HEADER_CAP){
+        reply(session, OP_LIST_ROOMS, "999|Could not list rooms",
+              sizeof("999|Could not list rooms") - 1);
+        return;
+    }
+    /* Dời phần thân lên sát sau dòng đầu */
+    memmove(response + header_len, body, body_len);
+    memcpy(response, header, (size_t)header_len);
+    size_t response_len = (size_t)header_len + body_len;
+    response[response_len] = '\0';
+
+    reply(session, OP_LIST_ROOMS, response, (uint32_t)response_len);
+    printf("[ROOM] %s listed %d room(s)\n", session->username, count);
 }
 
 static void handle_join_room(ClientSession *session, const char *payload){
@@ -300,11 +348,15 @@ static int setup_server_socket(int port){
 }
 
 int main(void){
-    if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0){
+    if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0 ||
+       db_exec_file(DB_SEED_PATH) != 0){
         fprintf(stderr, "[SERVER] Khong mo duoc CSDL. Hay chay server tu thu muc goc cua project.\n");
         return EXIT_FAILURE;
     }
     printf("[SERVER] Da mo CSDL %s\n", DB_DEFAULT_PATH);
+
+    if(logger_init(LOG_DEFAULT_PATH) == 0)
+        printf("[SERVER] Ghi log vao %s\n", LOG_DEFAULT_PATH);
 
     int listenfd = setup_server_socket(DEFAULT_PORT);
     for(;;){

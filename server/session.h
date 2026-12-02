@@ -3,12 +3,26 @@
 
 #include <stdint.h>
 #include <pthread.h>
+#include <time.h>
 #include <sys/types.h>
 #include <netinet/in.h>     // INET_ADDRSTRLEN
 #include "protocol.h"
 
 #define MAX_CLIENTS 1000    // Số phiên (kết nối) tối đa server phục vụ cùng lúc
                             // (giới hạn mặc định của Linux ~1024 socket, xem ulimit -n)
+
+#define PRACTICE_MAX_QUESTIONS 20   // Số câu tối đa của một lượt luyện tập
+
+// Lượt luyện tập đang làm của một phiên. Đáp án đúng chỉ lưu ở server
+// để chấm khi client gửi OP_PRACTICE_SUBMIT. Chỉ thread phục vụ phiên
+// đọc/ghi nên không cần khóa.
+typedef struct{
+    int active;                             // 1 nếu đang có lượt luyện tập chưa nộp
+    int count;                              // Số câu đã gửi cho client
+    int qids[PRACTICE_MAX_QUESTIONS];       // id câu hỏi theo thứ tự đã gửi
+    char answers[PRACTICE_MAX_QUESTIONS];   // Đáp án đúng ('A'..'D') tương ứng
+    time_t deadline;                        // Hạn nộp bài (thời điểm tuyệt đối)
+} PracticeState;
 
 // Cấu trúc đại diện cho một phiên kết nối của Client
 typedef struct{
@@ -19,6 +33,10 @@ typedef struct{
     int current_room_id;        // ID phòng thi hiện tại (-1 nếu chưa vào phòng)
     int is_authencated;         // Trạng thái xác thực (0: chưa, 1: rồi)
     pthread_mutex_t send_lock;  // Mutex bảo vệ việc gửi dữ liệu ra socket
+    pthread_t handler_tid;      // Thread phục vụ phiên này (dùng cho log)
+    int last_status;            // Mã kết quả của phản hồi gần nhất do handler_tid gửi
+                                // (-1 nếu request hiện tại chưa có phản hồi) — dùng cho log
+    PracticeState practice;     // Lượt luyện tập hiện tại (xem practice.h)
 } ClientSession;
 
 /**

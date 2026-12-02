@@ -266,6 +266,39 @@ int room_list_snapshot(Room *out, size_t capacity, size_t *out_count){
     return 0;
 }
 
+const char *room_state_name(RoomState state){
+    switch(state){
+        case ROOM_WAITING:  return "WAITING";
+        case ROOM_RUNNING:  return "RUNNING";
+        case ROOM_FINISHED: return "FINISHED";
+    }
+    return "UNKNOWN";
+}
+
+int room_format_list(char *buf, size_t cap, size_t *out_len){
+    if(!buf || cap == 0 || !out_len) return -1;
+
+    size_t len = 0;
+    int written = 0;
+    buf[0] = '\0';
+    pthread_mutex_lock(&g_lock);
+    for(size_t i = 0; i < g_room_count; i++){
+        const Room *r = &g_rooms[i];
+        int n = snprintf(buf + len, cap - len, "%d|%s|%s|%d|%s\n",
+                         r->id, r->name, r->owner, r->member_count,
+                         room_state_name(r->state));
+        if(n < 0 || (size_t)n >= cap - len){
+            buf[len] = '\0'; // bỏ dòng bị cắt dở
+            break;
+        }
+        len += (size_t)n;
+        written++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    *out_len = len;
+    return written;
+}
+
 int room_add_member(Room* r, const char* username, int fd){
     if(!r || !username || username[0] == '\0') return -1;
     pthread_mutex_lock(&g_lock);

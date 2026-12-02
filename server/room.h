@@ -60,6 +60,13 @@ int room_get_snapshot(int room_id, Room *out);
 
 int room_list_snapshot(Room *out, size_t capacity, size_t *out_count);
 
+const char *room_state_name(RoomState state);
+
+/* Ghi danh sách phòng vào buf, mỗi phòng một dòng
+ * "id|ten|chu_phong|so_nguoi|trang_thai\n" (đọc g_rooms dưới g_lock).
+ * Phòng không vừa buf thì bỏ qua. Trả về số phòng đã ghi, -1 nếu lỗi. */
+int room_format_list(char *buf, size_t cap, size_t *out_len);
+
 int room_add_member(Room* r, const char* username, int fd);
 
 int room_remove_member(Room* r, const char* username);

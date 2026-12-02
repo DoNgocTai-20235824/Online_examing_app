@@ -1,5 +1,6 @@
 #include "session.h"
 #include "message.h"
+#include "status.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,9 @@ ClientSession* session_create(int sockfd){
     memset(session->username, 0, sizeof(session->username));
     snprintf(session->ip, sizeof(session->ip), "-");
     session->is_authencated = 0;
+    session->handler_tid = pthread_self();
+    session->last_status = -1;
+    memset(&session->practice, 0, sizeof(session->practice));
 
     // 1. Khởi tạo Mutex cho khóa gửi (send_lock)
     if(pthread_mutex_init(&session->send_lock, NULL) != 0){
@@ -38,8 +42,29 @@ void session_destroy(ClientSession* session){
     free(session);
 }
 
+/*
+ * Lấy mã trạng thái từ payload phản hồi dạng "<mã>|<thông báo>".
+ * Payload không có mã ở đầu (vd "PONG") -> ST_OK, riêng OP_ERROR -> ST_UNKNOWN_ERROR.
+ */
+static int status_from_payload(uint16_t opcode, const void* payload, uint32_t payload_len){
+    const char* p = (const char*)payload;
+    int code = 0;
+    uint32_t i = 0;
+    while(p && i < payload_len && i < 4 && p[i] >= '0' && p[i] <= '9'){
+        code = code * 10 + (p[i] - '0');
+        i++;
+    }
+    if(i > 0 && (i == payload_len || p[i] == '|' || p[i] == '\0'))
+        return code;
+    return opcode == OP_ERROR ? ST_UNKNOWN_ERROR : ST_OK;
+}
+
 ssize_t reply(ClientSession* session, uint16_t opcode, const void* payload, uint32_t payload_len){
     if(!session || session->sockfd < 0) return -1;
+    // Chỉ ghi nhận kết quả khi chính thread phục vụ phiên trả lời request của nó
+    // (tin nhắn do thread khác đẩy tới, vd broadcast trong phòng, không tính)
+    if(pthread_equal(pthread_self(), session->handler_tid))
+        session->last_status = status_from_payload(opcode, payload, payload_len);
     // 3. Khóa mutex: Đảm bảo chỉ 1 luồng được ghi vào socket tại một thời điểm
     pthread_mutex_lock(&session->send_lock);
     // 4. Gửi dữ liệu nguyên vẹn qua hàm send_msg
@@ -148,6 +173,8 @@ void session_logout(ClientSession* session){
     // Rời phòng: khi có module phòng thi (tuần 3-4) sẽ gọi hàm rời phòng
     // (chỉ khi phòng còn WAITING) trước khi đặt lại current_room_id.
     session->current_room_id = -1;
+    // Hủy lượt luyện tập dở dang để người đăng nhập sau không nộp thay được
+    memset(&session->practice, 0, sizeof(session->practice));
     pthread_mutex_unlock(&session_table_lock);
 }
 
