@@ -21,6 +21,36 @@ static int valid_room_name(const char *name){
     return 1;
 }
 
+static int add_member_unlocked(Room *room, const char *username, int fd){
+    for(int i = 0; i < room->member_count; i++){
+        if(strcmp(username, room->members[i].username) == 0){
+            room->members[i].fd = fd;
+            return 0;
+        }
+    }
+    if(room->member_count >= MAX_ROOM_MEMBERS) return -1;
+
+    Participant *participant = &room->members[room->member_count++];
+    memset(participant, 0, sizeof(*participant));
+    snprintf(participant->username, sizeof(participant->username), "%s", username);
+    participant->fd = fd;
+    return 0;
+}
+
+static int remove_member_unlocked(Room *room, const char *username){
+    for(int i = 0; i < room->member_count; i++){
+        if(strcmp(username, room->members[i].username) == 0){
+            for(int j = i; j < room->member_count - 1; j++)
+                room->members[j] = room->members[j + 1];
+            room->member_count--;
+            memset(&room->members[room->member_count], 0,
+                   sizeof(room->members[room->member_count]));
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int room_create(ClientSession *owner, const char *name, int num_questions,
                 int duration, int *out_room_id){
     if(!owner || !owner->is_authencated || owner->username[0] == '\0')
@@ -64,6 +94,92 @@ int room_create(ClientSession *owner, const char *name, int num_questions,
     if(out_room_id) *out_room_id = room->id;
     pthread_mutex_unlock(&g_lock);
     return ST_OK;
+}
+
+int room_join(ClientSession *member, int room_id){
+    if(!member || !member->is_authencated || member->username[0] == '\0')
+        return ST_NOT_LOGGED_IN;
+    if(room_id <= 0) return ST_BAD_REQUEST;
+
+    pthread_mutex_lock(&g_lock);
+    if(member->current_room_id != -1){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_BAD_STATE;
+    }
+
+    Room *target = NULL;
+    for(size_t i = 0; i < g_room_count; i++){
+        if(g_rooms[i].id == room_id){
+            target = &g_rooms[i];
+            break;
+        }
+    }
+    if(!target){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_NOT_FOUND;
+    }
+    if(target->state != ROOM_WAITING){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_BAD_STATE;
+    }
+
+    for(size_t i = 0; i < g_room_count; i++){
+        if(&g_rooms[i] != target &&
+           room_find_member(&g_rooms[i], member->username)){
+            pthread_mutex_unlock(&g_lock);
+            return ST_ROOM_BAD_STATE;
+        }
+    }
+    if(add_member_unlocked(target, member->username, member->sockfd) != 0){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_BAD_STATE;
+    }
+
+    member->current_room_id = room_id;
+    pthread_mutex_unlock(&g_lock);
+    return ST_OK;
+}
+
+void room_leave(ClientSession *member){
+    if(!member || member->current_room_id <= 0) return;
+
+    pthread_mutex_lock(&g_lock);
+    for(size_t i = 0; i < g_room_count; i++){
+        if(g_rooms[i].id == member->current_room_id){
+            remove_member_unlocked(&g_rooms[i], member->username);
+            break;
+        }
+    }
+    member->current_room_id = -1;
+    pthread_mutex_unlock(&g_lock);
+}
+
+int room_set_state(int room_id, RoomState state){
+    const char *status;
+    switch(state){
+        case ROOM_WAITING:  status = "waiting"; break;
+        case ROOM_RUNNING:  status = "running"; break;
+        case ROOM_FINISHED: status = "finished"; break;
+        default: return ST_BAD_REQUEST;
+    }
+
+    pthread_mutex_lock(&g_lock);
+    Room *room = NULL;
+    for(size_t i = 0; i < g_room_count; i++){
+        if(g_rooms[i].id == room_id){
+            room = &g_rooms[i];
+            break;
+        }
+    }
+    if(!room){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_NOT_FOUND;
+    }
+
+    int result = db_update_room_state(room_id, status);
+    if(result == ST_OK) room->state = state;
+    pthread_mutex_unlock(&g_lock);
+    return result;
 }
 
 int room_get_snapshot(int room_id, Room *out){
@@ -130,21 +246,11 @@ int room_format_list(char *buf, size_t cap, size_t *out_len){
 }
 
 int room_add_member(Room* r, const char* username, int fd){
-    if(!r || r->member_count >= MAX_ROOM_MEMBERS) return -1;
-    for(int i = 0; i < r->member_count; i++){
-        if(strcmp(username, r->members[i].username) == 0){
-            r->members[i].fd = fd; // Cập nhật lại socket nếu reconnect
-            return 0;
-        }
-    }
-    Participant* p = &(r->members[r->member_count++]);
-    memset(p, 0, sizeof(Participant));
-    strncpy(p->username, username, sizeof(p->username));
-    p->fd = fd;
-    p->submitted = 0;
-    p->correct = 0;
-    p->submit_time = 0;
-    return 0;
+    if(!r || !username || username[0] == '\0') return -1;
+    pthread_mutex_lock(&g_lock);
+    int rc = add_member_unlocked(r, username, fd);
+    pthread_mutex_unlock(&g_lock);
+    return rc;
 }
 
 Participant* room_find_member(Room* r, const char* username){
@@ -159,14 +265,8 @@ Participant* room_find_member(Room* r, const char* username){
 
 int room_remove_member(Room* r, const char* username){
     if(!r || !username) return -1;
-    for(int i = 0; i < r->member_count; i++){
-        if(strcmp(r->members[i].username, username) == 0){
-            for(int j = i; j < r->member_count - 1; j++){
-                r->members[j] = r->members[j+1];
-            }
-            r->member_count--;
-            return 0;
-        }
-    }
-    return -1;
+    pthread_mutex_lock(&g_lock);
+    int rc = remove_member_unlocked(r, username);
+    pthread_mutex_unlock(&g_lock);
+    return rc;
 }

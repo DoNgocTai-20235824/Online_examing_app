@@ -93,6 +93,7 @@ static void* client_handler(void* arg){
                 handle_submit_exam(session, payload_buf);
                 break;
             case OP_LOGOUT:
+                room_leave(session);
                 handle_logout(session);
                 break;
             default:
@@ -107,6 +108,7 @@ static void* client_handler(void* arg){
                     hdr.opcode, session->last_status);
     }
 
+    room_leave(session);
     close(session->sockfd);
     session_free(session);
     printf("[SERVER Thread %lu] Hoan tat va giai phong dung luong.\n",
@@ -234,8 +236,34 @@ static void handle_list_rooms(ClientSession *session){
 }
 
 static void handle_join_room(ClientSession *session, const char *payload){
-    printf("[ROOM] Handling JOIN_ROOM: %s\n", payload);
-    reply(session, OP_JOIN_ROOM, "JOIN_SUCCESS", 13);
+    int room_id;
+    if(!parse_decimal_field(payload, &room_id) || room_id <= 0){
+        reply(session, OP_JOIN_ROOM, "200|Expected room_id",
+              sizeof("200|Expected room_id") - 1);
+        return;
+    }
+
+    int status = room_join(session, room_id);
+    char response[96];
+    const char *message;
+    switch(status){
+        case ST_OK:             message = "Joined room"; break;
+        case ST_NOT_LOGGED_IN:  message = "Not logged in"; break;
+        case ST_ROOM_NOT_FOUND: message = "Room not found"; break;
+        case ST_ROOM_BAD_STATE: message = "Room is not waiting or user is already in a room"; break;
+        case ST_BAD_REQUEST:    message = "Invalid room id"; break;
+        default:                message = "Could not join room"; break;
+    }
+
+    int response_len = snprintf(response, sizeof(response), "%d|%s", status, message);
+    if(response_len < 0 || (size_t)response_len >= sizeof(response)){
+        reply(session, OP_ERROR, "999|Response formatting failed",
+              sizeof("999|Response formatting failed") - 1);
+        return;
+    }
+    reply(session, OP_JOIN_ROOM, response, (uint32_t)response_len);
+    if(status == ST_OK)
+        printf("[ROOM] %s joined room id=%d\n", session->username, room_id);
 }
 
 static void handle_submit_exam(ClientSession *session, const char *payload){
