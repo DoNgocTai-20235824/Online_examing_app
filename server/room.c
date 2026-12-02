@@ -2,6 +2,7 @@
 #include "status.h"
 #include "db/db_query.h"
 #include <stdio.h>
+#include <time.h>
 #include <string.h>
 
 static Room g_rooms[MAX_ROOMS];
@@ -136,6 +137,59 @@ int room_join(ClientSession *member, int room_id){
     }
 
     member->current_room_id = room_id;
+    pthread_mutex_unlock(&g_lock);
+    return ST_OK;
+}
+
+int room_start_exam(ClientSession *owner, int *out_question_count){
+    if(!owner || !owner->is_authencated || owner->username[0] == '\0')
+        return ST_NOT_LOGGED_IN;
+    if(owner->current_room_id <= 0) return ST_ROOM_NOT_FOUND;
+
+    pthread_mutex_lock(&g_lock);
+    Room *room = NULL;
+    for(size_t i = 0; i < g_room_count; i++){
+        if(g_rooms[i].id == owner->current_room_id){
+            room = &g_rooms[i];
+            break;
+        }
+    }
+    if(!room){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_NOT_FOUND;
+    }
+    if(strcmp(room->owner, owner->username) != 0){
+        pthread_mutex_unlock(&g_lock);
+        return ST_NO_PERMISSION;
+    }
+    if(room->state != ROOM_WAITING){
+        pthread_mutex_unlock(&g_lock);
+        return ST_ROOM_BAD_STATE;
+    }
+
+    Question questions[MAX_ROOM_QUESTIONS];
+    int question_count = db_load_questions(questions, room->num_questions, NULL);
+    if(question_count < 0){
+        pthread_mutex_unlock(&g_lock);
+        return ST_UNKNOWN_ERROR;
+    }
+    if(question_count != room->num_questions){
+        pthread_mutex_unlock(&g_lock);
+        return ST_NOT_ENOUGH_QUESTIONS;
+    }
+
+    int status = db_update_room_state(room->id, "running");
+    if(status != ST_OK){
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+
+    for(int i = 0; i < question_count; i++)
+        room->qids[i] = questions[i].id;
+    room->state = ROOM_RUNNING;
+    room->start_time = time(NULL);
+    room->end_time = room->start_time + room->duration;
+    if(out_question_count) *out_question_count = question_count;
     pthread_mutex_unlock(&g_lock);
     return ST_OK;
 }

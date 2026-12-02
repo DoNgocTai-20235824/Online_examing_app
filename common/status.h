@@ -16,6 +16,7 @@
 #define ST_ROOM_NOT_FOUND   206  /* Phòng không tồn tại                          */
 #define ST_ROOM_BAD_STATE   207  /* Phòng sai trạng thái                         */
 #define ST_SUBMIT_REJECTED  208  /* Đã nộp bài rồi hoặc đã hết giờ               */
+#define ST_NOT_ENOUGH_QUESTIONS 209 /* Ngân hàng câu hỏi không đủ                */
 #define ST_UNKNOWN_ERROR    999  /* Lỗi không xác định                           */
 
 #endif
