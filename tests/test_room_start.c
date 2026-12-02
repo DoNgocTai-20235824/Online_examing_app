@@ -19,6 +19,7 @@ static void init_session(ClientSession *session, const char *username,
 int main(void){
     assert(db_connect(":memory:") == 0);
     assert(db_exec_file(DB_SCHEMA_PATH) == 0);
+    assert(db_exec_file(DB_SEED_PATH) == 0);
 
     int owner_id = db_create_user("exam_owner", "password");
     int member_id = db_create_user("exam_member", "password");
@@ -52,8 +53,10 @@ int main(void){
     }
     assert(room_start_exam(&owner, NULL) == ST_ROOM_BAD_STATE);
 
+    assert(sqlite3_exec(db_handle(), "DELETE FROM questions WHERE id > 3;",
+                        NULL, NULL, NULL) == SQLITE_OK);
     int insufficient_room_id;
-    assert(room_create(&second_owner, "Insufficient questions", 6, 300,
+    assert(room_create(&second_owner, "Insufficient questions", 4, 300,
                        &insufficient_room_id) == ST_OK);
     assert(room_start_exam(&second_owner, NULL) == ST_NOT_ENOUGH_QUESTIONS);
     assert(room_get_snapshot(insufficient_room_id, &room) == 1);

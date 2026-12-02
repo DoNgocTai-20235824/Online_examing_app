@@ -309,11 +309,6 @@ static void handle_start_exam(ClientSession *session, const char *payload){
         session->username, session->current_room_id, question_count);
 }
 
-static void handle_practice_req(ClientSession *session, const char *payload){
-    printf("[PRACTICE] Handling PRACTICE_REQ: %s\n", payload);
-    reply(session, OP_PRACTICE_REQ, "QUESTION_DATA_HERE", 19);
-}
-
 static void handle_submit_exam(ClientSession *session, const char *payload){
     printf("[EXAM] Handling SUBMIT EXAM: %s\n", payload);
     reply(session, OP_SUBMIT_EXAM, "SCORE: 8/10", 11);
