@@ -5,6 +5,7 @@ LDLIBS_SERVER = -lsqlite3
 DB_OBJS = server/db/db.o server/db/hash.o server/db/db_query.o
 ROOM_CONCURRENCY_TEST = tests/test_room_concurrency
 ROOM_JOIN_TEST = tests/test_room_join
+ROOM_START_TEST = tests/test_room_start
 
 # Các mục tiêu
 all: server_app client_app
@@ -25,12 +26,20 @@ $(ROOM_JOIN_TEST): tests/test_room_join.c server/room.c server/room.h server/ses
 test-room-join: $(ROOM_JOIN_TEST)
 	./$(ROOM_JOIN_TEST)
 
+$(ROOM_START_TEST): tests/test_room_start.c server/room.c server/room.h server/session.h server/db/db_query.h common/status.h database/schema.sql $(DB_OBJS)
+	$(CC) $(CFLAGS) -Iserver -Iserver/db -o $@ tests/test_room_start.c server/room.c $(DB_OBJS) $(LDLIBS_SERVER)
+
+test-room-start: $(ROOM_START_TEST)
+	./$(ROOM_START_TEST)
+
 # Biên dịch Client
 client_app: client/client_main.o client/client_net.o client/ui.o client/exam_ui.o common/framing.o common/protocol.o common/message.o
 	$(CC) $(CFLAGS) -o $@ $^
 
 # Phụ thuộc header của giao thức và message
 client/client_main.o server/server_main.o common/protocol.o: common/protocol.h
+server/server_main.o: server/room.h server/session.h server/account.h common/status.h
+server/room.o: server/room.h server/session.h server/db/db_query.h common/status.h
 server/server_main.o: server/room.h server/session.h server/account.h
 server/room.o: server/room.h server/session.h server/db/db_query.h
 server/logger.o: server/logger.h common/protocol.h
@@ -47,6 +56,6 @@ common/message.o: common/message.c common/message.h common/protocol.h common/fra
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST) $(ROOM_JOIN_TEST)
+	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST) $(ROOM_JOIN_TEST) $(ROOM_START_TEST)
 
-.PHONY: all clean test-room-concurrency test-room-join
+.PHONY: all clean test-room-concurrency test-room-join test-room-start

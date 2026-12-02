@@ -21,6 +21,7 @@ static void handle_create_room(ClientSession *session, const char *payload);
 static int parse_decimal_field(const char *text, int *out);
 static void handle_list_rooms(ClientSession *session);
 static void handle_join_room(ClientSession *session, const char *payload);
+static void handle_start_exam(ClientSession *session, const char *payload);
 static void handle_submit_exam(ClientSession *session, const char *payload);
 
 static void* client_handler(void* arg){
@@ -82,6 +83,9 @@ static void* client_handler(void* arg){
                 break;
             case OP_JOIN_ROOM:
                 handle_join_room(session, payload_buf);
+                break;
+            case OP_START_EXAM:
+                handle_start_exam(session, payload_buf);
                 break;
             case OP_PRACTICE_REQ:
                 handle_practice_req(session, payload_buf);
@@ -264,6 +268,50 @@ static void handle_join_room(ClientSession *session, const char *payload){
     reply(session, OP_JOIN_ROOM, response, (uint32_t)response_len);
     if(status == ST_OK)
         printf("[ROOM] %s joined room id=%d\n", session->username, room_id);
+}
+
+static void handle_start_exam(ClientSession *session, const char *payload){
+    if(payload && payload[0] != '\0'){
+        reply(session, OP_START_EXAM, "200|Expected empty payload",
+              sizeof("200|Expected empty payload") - 1);
+        return;
+    }
+
+    int question_count = 0;
+    int status = room_start_exam(session, &question_count);
+    char response[128];
+    const char *message;
+    switch(status){
+        case ST_OK:                    message = "Exam started"; break;
+        case ST_NOT_LOGGED_IN:         message = "Not logged in"; break;
+        case ST_NO_PERMISSION:         message = "Only the room owner can start the exam"; break;
+        case ST_ROOM_NOT_FOUND:        message = "You are not in a room"; break;
+        case ST_ROOM_BAD_STATE:        message = "Room is not waiting"; break;
+        case ST_NOT_ENOUGH_QUESTIONS:  message = "Not enough questions available"; break;
+        default:                       message = "Could not start exam"; break;
+    }
+
+    int response_len;
+    if(status == ST_OK)
+        response_len = snprintf(response, sizeof(response), "%d|%s|%d",
+                         status, message, question_count);
+    else
+        response_len = snprintf(response, sizeof(response), "%d|%s",
+                         status, message);
+    if(response_len < 0 || (size_t)response_len >= sizeof(response)){
+        reply(session, OP_ERROR, "999|Response formatting failed",
+              sizeof("999|Response formatting failed") - 1);
+        return;
+    }
+    reply(session, OP_START_EXAM, response, (uint32_t)response_len);
+    if(status == ST_OK)
+        printf("[EXAM] %s started room id=%d with %d questions\n",
+        session->username, session->current_room_id, question_count);
+}
+
+static void handle_practice_req(ClientSession *session, const char *payload){
+    printf("[PRACTICE] Handling PRACTICE_REQ: %s\n", payload);
+    reply(session, OP_PRACTICE_REQ, "QUESTION_DATA_HERE", 19);
 }
 
 static void handle_submit_exam(ClientSession *session, const char *payload){
