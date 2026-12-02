@@ -48,6 +48,12 @@ extern pthread_mutex_t g_lock;
 int room_create(ClientSession *owner, const char *name, int num_questions,
                 int duration, int *out_room_id);
 
+int room_join(ClientSession *member, int room_id);
+
+void room_leave(ClientSession *member);
+
+int room_set_state(int room_id, RoomState state);
+
 int room_get_snapshot(int room_id, Room *out);
 
 int room_list_snapshot(Room *out, size_t capacity, size_t *out_count);
