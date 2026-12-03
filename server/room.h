@@ -50,7 +50,9 @@ int room_create(ClientSession *owner, const char *name, int num_questions,
 
 int room_join(ClientSession *member, int room_id);
 
-int room_start_exam(ClientSession *owner, int *out_question_count);
+int room_start_exam(ClientSession *owner, char *out_payload,
+                    size_t payload_capacity, size_t *out_payload_len,
+                    int *out_question_count);
 
 void room_leave(ClientSession *member);
 
