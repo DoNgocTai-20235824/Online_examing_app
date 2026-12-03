@@ -5,6 +5,58 @@
 #include <time.h>
 #include <string.h>
 
+static int format_exam_questions(const Question *questions, int count,
+                                 int duration, char *out, size_t capacity,
+                                 size_t *out_len){
+    if(!questions || count <= 0 || !out || capacity == 0 || !out_len)
+        return -1;
+
+    out[0] = '\0';
+    int n = snprintf(out, capacity, "%d|%d|%d\n", ST_OK, count, duration);
+    if(n < 0 || (size_t)n >= capacity || (size_t)n > MAX_PAYLOAD_SIZE){
+        out[0] = '\0';
+        return -1;
+    }
+    size_t len = (size_t)n;
+
+    for(int i = 0; i < count; i++){
+        char content[MAX_TEXT_LEN], options[4][MAX_OPTION_LEN];
+        const char *fields[5] = {questions[i].content,
+                                 questions[i].options[0],
+                                 questions[i].options[1],
+                                 questions[i].options[2],
+                                 questions[i].options[3]};
+        char *destinations[5] = {content, options[0], options[1],
+                                 options[2], options[3]};
+        const size_t field_capacities[5] = {
+            sizeof(content), sizeof(options[0]), sizeof(options[1]),
+            sizeof(options[2]), sizeof(options[3])
+        };
+        for(int field = 0; field < 5; field++){
+            size_t field_len = strnlen(fields[field], field_capacities[field] - 1);
+            for(size_t j = 0; j < field_len; j++){
+                char c = fields[field][j];
+                destinations[field][j] =
+                    c == '|' ? '/' : (c == '\n' || c == '\r') ? ' ' : c;
+            }
+            destinations[field][field_len] = '\0';
+        }
+
+        n = snprintf(out + len, capacity - len, "%d|%s|%s|%s|%s|%s\n",
+                     questions[i].id, content, options[0], options[1],
+                     options[2], options[3]);
+        if(n < 0 || (size_t)n >= capacity - len ||
+           len + (size_t)n > MAX_PAYLOAD_SIZE){
+            out[0] = '\0';
+            return -1;
+        }
+        len += (size_t)n;
+    }
+
+    *out_len = len;
+    return 0;
+}
+
 static Room g_rooms[MAX_ROOMS];
 static size_t g_room_count;
 
@@ -141,9 +193,15 @@ int room_join(ClientSession *member, int room_id){
     return ST_OK;
 }
 
-int room_start_exam(ClientSession *owner, int *out_question_count){
+int room_start_exam(ClientSession *owner, char *out_payload,
+                    size_t payload_capacity, size_t *out_payload_len,
+                    int *out_question_count){
     if(!owner || !owner->is_authencated || owner->username[0] == '\0')
         return ST_NOT_LOGGED_IN;
+    if(!out_payload || payload_capacity == 0 || !out_payload_len)
+        return ST_BAD_REQUEST;
+    out_payload[0] = '\0';
+    *out_payload_len = 0;
     if(owner->current_room_id <= 0) return ST_ROOM_NOT_FOUND;
 
     pthread_mutex_lock(&g_lock);
@@ -178,8 +236,16 @@ int room_start_exam(ClientSession *owner, int *out_question_count){
         return ST_NOT_ENOUGH_QUESTIONS;
     }
 
+    size_t payload_len = 0;
+    if(format_exam_questions(questions, question_count, room->duration,
+                             out_payload, payload_capacity, &payload_len) != 0){
+        pthread_mutex_unlock(&g_lock);
+        return ST_UNKNOWN_ERROR;
+    }
+
     int status = db_update_room_state(room->id, "running");
     if(status != ST_OK){
+        out_payload[0] = '\0';
         pthread_mutex_unlock(&g_lock);
         return status;
     }
@@ -189,6 +255,7 @@ int room_start_exam(ClientSession *owner, int *out_question_count){
     room->state = ROOM_RUNNING;
     room->start_time = time(NULL);
     room->end_time = room->start_time + room->duration;
+    *out_payload_len = payload_len;
     if(out_question_count) *out_question_count = question_count;
     pthread_mutex_unlock(&g_lock);
     return ST_OK;

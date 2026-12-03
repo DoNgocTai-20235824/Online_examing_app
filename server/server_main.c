@@ -277,8 +277,12 @@ static void handle_start_exam(ClientSession *session, const char *payload){
         return;
     }
 
+    char question_payload[MAX_PAYLOAD_SIZE + 1];
+    size_t question_payload_len = 0;
     int question_count = 0;
-    int status = room_start_exam(session, &question_count);
+    int status = room_start_exam(session, question_payload,
+                                 sizeof(question_payload),
+                                 &question_payload_len, &question_count);
     char response[128];
     const char *message;
     switch(status){
@@ -288,6 +292,7 @@ static void handle_start_exam(ClientSession *session, const char *payload){
         case ST_ROOM_NOT_FOUND:        message = "You are not in a room"; break;
         case ST_ROOM_BAD_STATE:        message = "Room is not waiting"; break;
         case ST_NOT_ENOUGH_QUESTIONS:  message = "Not enough questions available"; break;
+        case ST_UNKNOWN_ERROR:         message = "Could not prepare exam questions"; break;
         default:                       message = "Could not start exam"; break;
     }
 
@@ -304,14 +309,30 @@ static void handle_start_exam(ClientSession *session, const char *payload){
         return;
     }
     reply(session, OP_START_EXAM, response, (uint32_t)response_len);
-    if(status == ST_OK)
+    if(status == ST_OK){
+        Room room;
+        if(room_get_snapshot(session->current_room_id, &room) != 1){
+            fprintf(stderr, "[EXAM] Could not find started room id=%d for question push\n",
+                    session->current_room_id);
+            return;
+        }
+        for(int i = 0; i < room.member_count; i++){
+            ClientSession *member =
+                session_find_by_username(room.members[i].username);
+            if(!member){
+                fprintf(stderr, "[EXAM] Could not push questions to offline member %s in room id=%d\n",
+                        room.members[i].username, room.id);
+                continue;
+            }
+            if(reply(member, OP_EXAM_QUESTION, question_payload,
+                     (uint32_t)question_payload_len) < 0){
+                fprintf(stderr, "[EXAM] Failed to push questions to %s in room id=%d\n",
+                        room.members[i].username, room.id);
+            }
+        }
         printf("[EXAM] %s started room id=%d with %d questions\n",
         session->username, session->current_room_id, question_count);
-}
-
-static void handle_practice_req(ClientSession *session, const char *payload){
-    printf("[PRACTICE] Handling PRACTICE_REQ: %s\n", payload);
-    reply(session, OP_PRACTICE_REQ, "QUESTION_DATA_HERE", 19);
+    }
 }
 
 static void handle_submit_exam(ClientSession *session, const char *payload){
