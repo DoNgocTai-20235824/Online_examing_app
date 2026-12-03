@@ -26,7 +26,7 @@ $(ROOM_JOIN_TEST): tests/test_room_join.c server/room.c server/room.h server/ses
 test-room-join: $(ROOM_JOIN_TEST)
 	./$(ROOM_JOIN_TEST)
 
-$(ROOM_START_TEST): tests/test_room_start.c server/room.c server/room.h server/session.h server/db/db_query.h common/status.h database/schema.sql $(DB_OBJS)
+$(ROOM_START_TEST): tests/test_room_start.c server/room.c server/room.h server/session.h server/db/db_query.h common/status.h database/schema.sql database/seed.sql $(DB_OBJS)
 	$(CC) $(CFLAGS) -Iserver -Iserver/db -o $@ tests/test_room_start.c server/room.c $(DB_OBJS) $(LDLIBS_SERVER)
 
 test-room-start: $(ROOM_START_TEST)

@@ -75,8 +75,10 @@ int main(void){
     assert(room_start_exam(&owner, question_payload, sizeof(question_payload),
                            &question_payload_len, &question_count) == ST_ROOM_BAD_STATE);
 
+    assert(sqlite3_exec(db_handle(), "DELETE FROM questions WHERE id > 3;",
+                        NULL, NULL, NULL) == SQLITE_OK);
     int insufficient_room_id;
-    assert(room_create(&second_owner, "Insufficient questions", 6, 300,
+    assert(room_create(&second_owner, "Insufficient questions", 4, 300,
                        &insufficient_room_id) == ST_OK);
     assert(room_start_exam(&second_owner, question_payload, sizeof(question_payload),
                            &question_payload_len, &question_count) == ST_NOT_ENOUGH_QUESTIONS);
