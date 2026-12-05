@@ -448,6 +448,72 @@ int ui_list_rooms(int sockfd){
     return 0;
 }
 
+static int ui_waiting_for_exam_start(int sockfd){
+    char *payload = malloc(MAX_PAYLOAD_SIZE + 1);
+    if(!payload){
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+
+    printf("\n========== ĐANG CHỜ BẮT ĐẦU THI ==========\n");
+    printf("Đang chờ chủ phòng bắt đầu. Vui lòng giữ kết nối...\n");
+    fflush(stdout);
+    int rc = client_wait_for_exam_start(sockfd, payload, MAX_PAYLOAD_SIZE + 1);
+    if(rc < 0){
+        free(payload);
+        return -1;
+    }
+
+    ExamQuestion questions[EXAM_MAX_QUESTIONS];
+    int duration = 0;
+    int count = exam_parse_questions(payload, questions, EXAM_MAX_QUESTIONS,
+                                     &duration);
+    if(count < 0){
+        fprintf(stderr, "\n[LỖI] Đề thi nhận từ server không hợp lệ.\n");
+        free(payload);
+        return 0;
+    }
+    printf("\nChủ phòng đã bắt đầu thi. Nhận được %d câu hỏi, thời lượng %d giây.\n",
+           count, duration);
+    free(payload);
+    return 0;
+}
+
+int ui_join_room(int sockfd){
+    int rc = ui_list_rooms(sockfd);
+    if(rc < 0) return -1;
+
+    char line[32], resp[256];
+    int room_id;
+    printf("\nMã phòng muốn tham gia: ");
+    fflush(stdout);
+    rc = ui_read_line(line, sizeof(line));
+    if(rc == -2) return 0;
+    if(rc != 0 || !parse_positive_int(line, 1, INT_MAX, &room_id)){
+        printf("[LỖI] Mã phòng phải là số nguyên dương.\n");
+        return 0;
+    }
+
+    char room_id_text[32];
+    snprintf(room_id_text, sizeof(room_id_text), "%d", room_id);
+    int code = client_request(sockfd, OP_JOIN_ROOM, room_id_text,
+                              resp, sizeof(resp));
+    if(code < 0) return -1;
+    print_result(code, resp);
+    if(code != ST_OK) return 0;
+
+    return ui_waiting_for_exam_start(sockfd);
+}
+
+int ui_start_exam(int sockfd){
+    char resp[256];
+    int code = client_request(sockfd, OP_START_EXAM, NULL, resp, sizeof(resp));
+    if(code < 0) return -1;
+    print_result(code, resp);
+    if(code != ST_OK) return 0;
+    return ui_waiting_for_exam_start(sockfd);
+}
+
 /* ------------------------------------------------------------------
  * Luyện tập
  * ------------------------------------------------------------------ */
