@@ -62,6 +62,18 @@ int ui_create_room(int sockfd);
 int ui_list_rooms(int sockfd);
 
 /**
+ * @brief Chọn phòng trong danh sách, tham gia và chờ chủ phòng bắt đầu thi.
+ * @return 0: đã xử lý xong; -1: mất kết nối.
+ */
+int ui_join_room(int sockfd);
+
+/**
+ * @brief Yêu cầu chủ phòng bắt đầu thi và chờ đề server push.
+ * @return 0: đã xử lý xong; -1: mất kết nối.
+ */
+int ui_start_exam(int sockfd);
+
+/**
  * @brief  Luyện tập: chọn số câu + độ khó, gửi OP_PRACTICE_REQ, làm bài trên
  *         màn hình exam_run() (đếm ngược, sửa đáp án, nộp sớm), gửi
  *         OP_PRACTICE_SUBMIT rồi hiển thị điểm và phần chữa bài.

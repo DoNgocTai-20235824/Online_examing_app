@@ -28,4 +28,10 @@ void client_disconnect(int sockfd);
 int client_request(int sockfd, uint16_t opcode, const char *payload,
                    char *resp, size_t resp_cap);
 
+/**
+ * @brief Chờ đề thi server push sau khi phòng bắt đầu.
+ * @return 1: đã nhận đề; -1: kết nối bị ngắt hoặc buffer không hợp lệ.
+ */
+int client_wait_for_exam_start(int sockfd, char *payload, size_t payload_cap);
+
 #endif
