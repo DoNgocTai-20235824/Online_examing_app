@@ -101,12 +101,14 @@ static void check_warnings(Timer *t, const char *prompt){
 /*
  * Đọc một dòng từ STDIN, chờ tối đa đến t->deadline.
  * Đọc từng byte bằng read() để không lấy lố sang dòng sau.
- * @return 0: OK; -1: dòng quá dài (đã bỏ); -2: EOF; -3: hết giờ.
+ * @return 0: OK; -1: dòng quá dài; -2: EOF; -3: hết giờ; -4: server kết thúc.
  */
-static int read_line_timed(char *buf, size_t cap, Timer *t, const char *prompt){
+static int read_line_timed(char *buf, size_t cap, Timer *t, const char *prompt,
+                           ExamInterruptCheck should_stop, void *context){
     size_t len = 0;
     int too_long = 0;
     for(;;){
+        if(should_stop && should_stop(context)) return -4;
         check_warnings(t, prompt);
         int left = time_left(t);
         if(left <= 0) return -3;
@@ -115,6 +117,7 @@ static int read_line_timed(char *buf, size_t cap, Timer *t, const char *prompt){
         int wait = left;
         if(t->next_warn < WARN_COUNT && left > WARN_MARKS[t->next_warn])
             wait = left - WARN_MARKS[t->next_warn];
+        if(should_stop && wait > 1) wait = 1;
 
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -210,7 +213,9 @@ static char *trim(char *s){
  * Vòng lặp làm bài
  * ------------------------------------------------------------------ */
 
-ExamOutcome exam_run(const ExamQuestion *qs, int n, int duration_sec, char *answers){
+ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_sec,
+                                   char *answers, ExamInterruptCheck should_stop,
+                                   void *context){
     for(int i = 0; i < n; i++) answers[i] = ANSWER_BLANK;
     answers[n] = '\0';
 
@@ -232,7 +237,9 @@ ExamOutcome exam_run(const ExamQuestion *qs, int n, int duration_sec, char *answ
         printf("%s", prompt);
         fflush(stdout);
 
-        int rc = read_line_timed(line, sizeof(line), &t, prompt);
+        int rc = read_line_timed(line, sizeof(line), &t, prompt,
+                                 should_stop, context);
+        if(rc == -4) return EXAM_SERVER_RESULT;
         if(rc == -3){
             printf("\n[!] HẾT GIỜ! Bài làm được nộp tự động.\n");
             return EXAM_TIME_UP;
@@ -281,7 +288,9 @@ ExamOutcome exam_run(const ExamQuestion *qs, int n, int duration_sec, char *answ
             fflush(stdout);
 
             char yn[16];
-            rc = read_line_timed(yn, sizeof(yn), &t, confirm);
+            rc = read_line_timed(yn, sizeof(yn), &t, confirm,
+                                 should_stop, context);
+            if(rc == -4) return EXAM_SERVER_RESULT;
             if(rc == -3){
                 printf("\n[!] HẾT GIỜ! Bài làm được nộp tự động.\n");
                 return EXAM_TIME_UP;
@@ -295,4 +304,8 @@ ExamOutcome exam_run(const ExamQuestion *qs, int n, int duration_sec, char *answ
             printf("Lệnh không hợp lệ.\n");
         }
     }
+}
+
+ExamOutcome exam_run(const ExamQuestion *qs, int n, int duration_sec, char *answers){
+    return exam_run_interruptible(qs, n, duration_sec, answers, NULL, NULL);
 }

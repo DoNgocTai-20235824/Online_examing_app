@@ -28,6 +28,8 @@ typedef struct {
     int has_response;
     char exam_payload[MAX_PAYLOAD_SIZE + 1];
     int exam_pending;
+    char exam_result_payload[MAX_PAYLOAD_SIZE + 1];
+    int exam_result_pending;
 } ClientNetContext;
 
 static ClientNetContext g_ctx;
@@ -57,12 +59,13 @@ static void* recv_thread_func(void* arg){
 
         pthread_mutex_lock(&g_ctx.lock);
         if(hdr.opcode == OP_EXAM_QUESTION){
-            printf("\n>>> [SERVER PUSH] Nhan su kien tu Server (Opcode %d)!\n", hdr.opcode);
             memcpy(g_ctx.exam_payload, buf, (size_t)ret + 1);
             g_ctx.exam_pending = 1;
             pthread_cond_broadcast(&g_ctx.cond);
         } else if(hdr.opcode == OP_EXAM_RESULT){
-            printf("\n>>> [SERVER PUSH] Nhan su kien tu Server (Opcode %d)!\n", hdr.opcode);
+            memcpy(g_ctx.exam_result_payload, buf, (size_t)ret + 1);
+            g_ctx.exam_result_pending = 1;
+            pthread_cond_broadcast(&g_ctx.cond);
         } else if(g_ctx.request_pending &&
                   (hdr.opcode == g_ctx.expected_opcode ||
                    hdr.opcode == OP_ERROR ||
@@ -228,4 +231,51 @@ int client_wait_for_exam_start(int sockfd, char *payload, size_t payload_cap){
     g_ctx.exam_payload[0] = '\0';
     pthread_mutex_unlock(&g_ctx.lock);
     return 1;
+}
+
+int client_exam_should_stop(int sockfd){
+    if(sockfd < 0) return 0;
+    pthread_mutex_lock(&g_ctx.lock);
+    int should_stop = g_ctx.sockfd == sockfd &&
+                      (!g_ctx.is_running || g_ctx.exam_result_pending);
+    pthread_mutex_unlock(&g_ctx.lock);
+    return should_stop;
+}
+
+int client_take_exam_result(int sockfd, char *payload, size_t payload_cap){
+    if(sockfd < 0 || !payload || payload_cap == 0) return -1;
+
+    pthread_mutex_lock(&g_ctx.lock);
+    if(g_ctx.sockfd != sockfd){
+        pthread_mutex_unlock(&g_ctx.lock);
+        return -1;
+    }
+    if(!g_ctx.exam_result_pending){
+        int running = g_ctx.is_running;
+        pthread_mutex_unlock(&g_ctx.lock);
+        return running ? 0 : -1;
+    }
+
+    size_t len = strlen(g_ctx.exam_result_payload);
+    if(len >= payload_cap){
+        g_ctx.exam_result_pending = 0;
+        g_ctx.exam_result_payload[0] = '\0';
+        pthread_mutex_unlock(&g_ctx.lock);
+        return -1;
+    }
+    memcpy(payload, g_ctx.exam_result_payload, len + 1);
+    g_ctx.exam_result_pending = 0;
+    g_ctx.exam_result_payload[0] = '\0';
+    pthread_mutex_unlock(&g_ctx.lock);
+    return 1;
+}
+
+void client_clear_exam_result(int sockfd){
+    if(sockfd < 0) return;
+    pthread_mutex_lock(&g_ctx.lock);
+    if(g_ctx.sockfd == sockfd){
+        g_ctx.exam_result_pending = 0;
+        g_ctx.exam_result_payload[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_ctx.lock);
 }
