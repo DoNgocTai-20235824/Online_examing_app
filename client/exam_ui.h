@@ -34,8 +34,11 @@ typedef struct {
 typedef enum {
     EXAM_SUBMITTED = 0,   // Người dùng chủ động nộp bài (nộp sớm)
     EXAM_TIME_UP   = 1,   // Hết giờ, nộp tự động
-    EXAM_EOF       = 2    // Mất đầu vào (Ctrl+D) -> nộp những gì đã làm
+    EXAM_EOF       = 2,   // Mất đầu vào (Ctrl+D) -> nộp những gì đã làm
+    EXAM_SERVER_RESULT = 3 // Server kết thúc bài thi và gửi kết quả
 } ExamOutcome;
+
+typedef int (*ExamInterruptCheck)(void *context);
 
 /**
  * @brief  Tách đề từ payload server dạng
@@ -53,5 +56,14 @@ int exam_parse_questions(const char *payload, ExamQuestion *out, int max,
  * @return Một giá trị ExamOutcome.
  */
 ExamOutcome exam_run(const ExamQuestion *qs, int n, int duration_sec, char *answers);
+
+/**
+ * @brief Chạy màn hình thi, kiểm tra điều kiện ngắt trong lúc chờ nhập.
+ * @param should_stop Hàm trả khác 0 khi server đã kết thúc bài thi (có thể NULL).
+ */
+ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n,
+                                   int duration_sec, char *answers,
+                                   ExamInterruptCheck should_stop,
+                                   void *context);
 
 #endif

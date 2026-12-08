@@ -448,6 +448,11 @@ int ui_list_rooms(int sockfd){
     return 0;
 }
 
+static int exam_result_arrived(void *context){
+    const int *sockfd = context;
+    return sockfd && client_exam_should_stop(*sockfd);
+}
+
 static int ui_waiting_for_exam_start(int sockfd){
     char *payload = malloc(MAX_PAYLOAD_SIZE + 1);
     if(!payload){
@@ -473,9 +478,65 @@ static int ui_waiting_for_exam_start(int sockfd){
         free(payload);
         return 0;
     }
-    printf("\nChủ phòng đã bắt đầu thi. Nhận được %d câu hỏi, thời lượng %d giây.\n",
-           count, duration);
+    printf("\nChủ phòng đã bắt đầu thi.\n");
     free(payload);
+
+    char answers[EXAM_MAX_QUESTIONS + 1];
+    int exam_sockfd = sockfd;
+    ExamOutcome outcome = exam_run_interruptible(
+        questions, count, duration, answers,
+        exam_result_arrived, &exam_sockfd);
+    if(outcome == EXAM_SERVER_RESULT){
+        char result_payload[MAX_PAYLOAD_SIZE + 1];
+        rc = client_take_exam_result(sockfd, result_payload,
+                                     sizeof(result_payload));
+        if(rc < 0){
+            fprintf(stderr, "\n[LỖI] Không thể đọc kết quả thi từ server.\n");
+            return -1;
+        }
+        if(rc == 1){
+            int status, score, total;
+            if(sscanf(result_payload, "%d|%d|%d", &status, &score, &total) == 3 &&
+               status == ST_OK){
+                printf("\n========== HẾT GIỜ: BẠN ĐÚNG %d/%d CÂU ==========\n",
+                       score, total);
+            } else {
+                printf("\n========== KẾT QUẢ BÀI THI ==========\n%s\n",
+                       result_payload);
+            }
+        }
+        return 0;
+    }
+
+    if(outcome == EXAM_EOF)
+        printf("\nKhông còn dữ liệu nhập, nộp phần bài đã làm.\n");
+
+    char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
+    if(!resp){
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+    rc = client_request(sockfd, OP_SUBMIT_EXAM, answers, resp,
+                        MAX_PAYLOAD_SIZE + 1);
+    if(rc < 0){
+        free(resp);
+        return -1;
+    }
+    if(rc != ST_OK){
+        print_result(rc, resp);
+        free(resp);
+        return 0;
+    }
+
+    int status, score, total;
+    if(sscanf(resp, "%d|%d|%d", &status, &score, &total) == 3 &&
+       status == ST_OK){
+        printf("\n========== KẾT QUẢ: BẠN ĐÚNG %d/%d CÂU ==========\n",
+               score, total);
+    } else {
+        printf("\nKết quả nộp bài: %s\n", resp);
+    }
+    free(resp);
     return 0;
 }
 
@@ -496,6 +557,7 @@ int ui_join_room(int sockfd){
 
     char room_id_text[32];
     snprintf(room_id_text, sizeof(room_id_text), "%d", room_id);
+    client_clear_exam_result(sockfd);
     int code = client_request(sockfd, OP_JOIN_ROOM, room_id_text,
                               resp, sizeof(resp));
     if(code < 0) return -1;
@@ -507,6 +569,7 @@ int ui_join_room(int sockfd){
 
 int ui_start_exam(int sockfd){
     char resp[256];
+    client_clear_exam_result(sockfd);
     int code = client_request(sockfd, OP_START_EXAM, NULL, resp, sizeof(resp));
     if(code < 0) return -1;
     print_result(code, resp);

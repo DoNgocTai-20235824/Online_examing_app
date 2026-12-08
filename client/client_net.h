@@ -34,4 +34,20 @@ int client_request(int sockfd, uint16_t opcode, const char *payload,
  */
 int client_wait_for_exam_start(int sockfd, char *payload, size_t payload_cap);
 
+/**
+ * @brief Kiểm tra không chặn xem bài thi đã kết thúc hoặc kết nối đã mất chưa.
+ */
+int client_exam_should_stop(int sockfd);
+
+/**
+ * @brief Lấy và xóa kết quả thi đang chờ.
+ * @return 1: đã lấy; 0: chưa có; -1: kết nối không hợp lệ hoặc buffer quá nhỏ.
+ */
+int client_take_exam_result(int sockfd, char *payload, size_t payload_cap);
+
+/**
+ * @brief Xóa push kết quả cũ trước khi chờ đề thi tiếp theo.
+ */
+void client_clear_exam_result(int sockfd);
+
 #endif
