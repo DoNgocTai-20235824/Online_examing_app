@@ -267,7 +267,14 @@ void room_leave(ClientSession *member){
     pthread_mutex_lock(&g_lock);
     for(size_t i = 0; i < g_room_count; i++){
         if(g_rooms[i].id == member->current_room_id){
-            remove_member_unlocked(&g_rooms[i], member->username);
+            Room *room = &g_rooms[i];
+            if(room->state == ROOM_RUNNING){
+                Participant *participant =
+                    room_find_member(room, member->username);
+                if(participant) participant->fd = -1;
+            } else {
+                remove_member_unlocked(room, member->username);
+            }
             break;
         }
     }

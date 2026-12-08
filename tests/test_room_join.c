@@ -56,7 +56,27 @@ int main(void){
     assert(room.member_count == 1);
     assert(strcmp(room.members[0].username, "owner_one") == 0);
 
+    assert(room_join(&guest1, room1_id) == ST_OK);
+    assert(room_set_state(room1_id, ROOM_RUNNING) == ST_OK);
+    assert(room_get_snapshot(room1_id, &room) == 1);
+    Participant *disconnected = room_find_member(&room, "guest_one");
+    assert(disconnected != NULL);
+    assert(disconnected->submitted == 0);
+    assert(disconnected->correct == 0);
+    assert(disconnected->submit_time == 0);
+
+    room_leave(&guest1);
+    assert(guest1.current_room_id == -1);
+    assert(room_get_snapshot(room1_id, &room) == 1);
+    assert(room.member_count == 2);
+    disconnected = room_find_member(&room, "guest_one");
+    assert(disconnected != NULL);
+    assert(disconnected->fd == -1);
+    assert(disconnected->submitted == 0);
+    assert(disconnected->correct == 0);
+    assert(disconnected->submit_time == 0);
+
     db_disconnect();
-    puts("PASS: JOIN_ROOM accepts waiting rooms and enforces one room per user");
+    puts("PASS: room leave removes waiting members and retains disconnected exam members");
     return 0;
 }
