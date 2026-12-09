@@ -15,12 +15,20 @@ static void copy_col(sqlite3_stmt *st, int col, char *dst, size_t size){
 }
 
 int db_get_user_by_username(const char *username, User *out){
+    if(!username || !out) return -1;
+    db_lock();
     sqlite3 *db = db_handle();
-    if(!db || !username || !out) return -1;
+    if(!db){
+        db_unlock();
+        return -1;
+    }
 
     const char *sql = "SELECT id, username, password_hash, role FROM users WHERE username = ?;";
     sqlite3_stmt *st;
-    if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+    if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK){
+        db_unlock();
+        return -1;
+    }
     sqlite3_bind_text(st, 1, username, -1, SQLITE_STATIC);
 
     int rc = sqlite3_step(st);
@@ -37,12 +45,13 @@ int db_get_user_by_username(const char *username, User *out){
         ret = -1;
     }
     sqlite3_finalize(st);
+    db_unlock();
     return ret;
 }
 
-int db_create_user(const char *username, const char *password){
+static int db_create_user_locked(const char *username, const char *password){
     sqlite3 *db = db_handle();
-    if(!db || !username || !password || username[0] == '\0') return -1;
+    if(!db) return -1;
 
     char hex[SHA256_HEX_LEN];
     hash_password(password, hex);
@@ -66,17 +75,20 @@ int db_create_user(const char *username, const char *password){
     return ret;
 }
 
-int db_register_user(const char *username, const char *password){
-    sqlite3 *db = db_handle();
-    if(!db) return ST_UNKNOWN_ERROR;
+int db_create_user(const char *username, const char *password){
+    if(!username || !password || username[0] == '\0') return -1;
+    db_lock();
+    int result = db_create_user_locked(username, password);
+    db_unlock();
+    return result;
+}
 
-    /* Giữ mutex của kết nối trong suốt INSERT + đọc mã lỗi: nếu không, luồng khác
-       có thể chen vào giữa và ghi đè mã lỗi UNIQUE trước khi ta kịp đọc.
-       (Mutex này là loại đệ quy nên db_create_user khóa lại bên trong vẫn an toàn.) */
-    sqlite3_mutex *m = sqlite3_db_mutex(db);
-    sqlite3_mutex_enter(m);
-    int rc = db_create_user(username, password);
-    sqlite3_mutex_leave(m);
+int db_register_user(const char *username, const char *password){
+    if(!username || username[0] == '\0' || !password)
+        return ST_UNKNOWN_ERROR;
+    db_lock();
+    int rc = db_create_user_locked(username, password);
+    db_unlock();
 
     if(rc > 0)  return ST_OK;            /* rc = id người dùng mới            */
     if(rc == 0) return ST_USER_EXISTS;   /* Vi phạm UNIQUE(username)          */
@@ -100,8 +112,13 @@ int db_check_login(const char *username, const char *password){
 }
 
 int db_load_questions(Question *out, int max_count, const char *difficulty){
+    if(!out || max_count <= 0) return -1;
+    db_lock();
     sqlite3 *db = db_handle();
-    if(!db || !out || max_count <= 0) return -1;
+    if(!db){
+        db_unlock();
+        return -1;
+    }
 
     /* Tham số ?1 = NULL vô hiệu hóa điều kiện lọc độ khó;
        ORDER BY RANDOM() xáo trộn thứ tự câu hỏi cho mỗi lượt nạp. */
@@ -110,7 +127,10 @@ int db_load_questions(Question *out, int max_count, const char *difficulty){
         "FROM questions WHERE (?1 IS NULL OR difficulty = ?1) "
         "ORDER BY RANDOM() LIMIT ?2;";
     sqlite3_stmt *st;
-    if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+    if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK){
+        db_unlock();
+        return -1;
+    }
     if(difficulty) sqlite3_bind_text(st, 1, difficulty, -1, SQLITE_STATIC);
     else           sqlite3_bind_null(st, 1);
     sqlite3_bind_int(st, 2, max_count);
@@ -129,7 +149,9 @@ int db_load_questions(Question *out, int max_count, const char *difficulty){
         n++;
     }
     sqlite3_finalize(st);
-    return (rc == SQLITE_ROW || rc == SQLITE_DONE) ? n : -1;
+    int result = (rc == SQLITE_ROW || rc == SQLITE_DONE) ? n : -1;
+    db_unlock();
+    return result;
 }
 
 int db_get_random_questions(int count, const char *difficulty, Question *out){
@@ -151,15 +173,16 @@ int db_create_room(const char *name, int creator_id, int num_questions,
        num_questions <= 0 || duration_sec <= 0)
         return ST_BAD_REQUEST;
 
+    db_lock();
     sqlite3 *db = db_handle();
-    if(!db) return ST_UNKNOWN_ERROR;
+    if(!db){
+        db_unlock();
+        return ST_UNKNOWN_ERROR;
+    }
 
     const char *sql =
         "INSERT INTO rooms (name, creator_id, num_questions, duration_sec) "
         "VALUES (?, ?, ?, ?);";
-    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
-    if(mutex) sqlite3_mutex_enter(mutex);
-
     sqlite3_stmt *st = NULL;
     int result = ST_UNKNOWN_ERROR;
     if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK &&
@@ -178,7 +201,7 @@ int db_create_room(const char *name, int creator_id, int num_questions,
     }
 
     sqlite3_finalize(st);
-    if(mutex) sqlite3_mutex_leave(mutex);
+    db_unlock();
     return result;
 }
 
@@ -189,11 +212,12 @@ int db_update_room_state(int room_id, const char *status){
         strcmp(status, "finished") != 0))
         return ST_BAD_REQUEST;
 
+    db_lock();
     sqlite3 *db = db_handle();
-    if(!db) return ST_UNKNOWN_ERROR;
-
-    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
-    if(mutex) sqlite3_mutex_enter(mutex);
+    if(!db){
+        db_unlock();
+        return ST_UNKNOWN_ERROR;
+    }
 
     sqlite3_stmt *st = NULL;
     int result = ST_UNKNOWN_ERROR;
@@ -246,6 +270,6 @@ int db_update_room_state(int room_id, const char *status){
 
 done:
     sqlite3_finalize(st);
-    if(mutex) sqlite3_mutex_leave(mutex);
+    db_unlock();
     return result;
 }
