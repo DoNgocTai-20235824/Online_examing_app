@@ -9,6 +9,7 @@
 #define DB_H
 
 #include <sqlite3.h>
+#include <pthread.h>
 
 #define DB_DEFAULT_PATH   "database/exam.db"
 #define DB_SCHEMA_PATH    "database/schema.sql"
@@ -31,6 +32,14 @@ void db_disconnect(void);
  * @return Con trỏ sqlite3, hoặc NULL nếu chưa kết nối.
  */
 sqlite3 *db_handle(void);
+
+/**
+ * Khóa thao tác trên kết nối SQLite dùng chung.
+ * Thứ tự lồng khóa phía server: g_lock -> send_lock -> db_lock.
+ * Giữ khóa trong toàn bộ thao tác SQLite, không chỉ từng sqlite3_* call.
+ */
+void db_lock(void);
+void db_unlock(void);
 
 /**
  * @brief  Thực thi toàn bộ câu lệnh SQL trong một file (vd: schema.sql).

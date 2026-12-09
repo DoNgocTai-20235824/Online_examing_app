@@ -5,6 +5,13 @@
 #include <time.h>
 #include <string.h>
 
+/*
+ * Lock nesting order: g_lock -> ClientSession.send_lock -> db_lock.
+ * A code path may skip locks it does not need, but must never acquire an
+ * earlier lock while holding a later one. DB helpers acquire db_lock
+ * internally; room operations already holding g_lock therefore follow
+ * g_lock -> db_lock. Socket replies are sent after releasing g_lock.
+ */
 static int format_exam_questions(const Question *questions, int count,
                                  int duration, char *out, size_t capacity,
                                  size_t *out_len){
