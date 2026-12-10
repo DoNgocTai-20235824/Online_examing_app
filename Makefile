@@ -6,6 +6,7 @@ DB_OBJS = server/db/db.o server/db/hash.o server/db/db_query.o
 ROOM_CONCURRENCY_TEST = tests/test_room_concurrency
 ROOM_JOIN_TEST = tests/test_room_join
 ROOM_START_TEST = tests/test_room_start
+MULTI_CLIENT_EXAM_TEST = scripts/test_multi_client_exam
 
 # Các mục tiêu
 all: server_app client_app
@@ -32,6 +33,12 @@ $(ROOM_START_TEST): tests/test_room_start.c server/room.c server/room.h server/s
 test-room-start: $(ROOM_START_TEST)
 	./$(ROOM_START_TEST)
 
+$(MULTI_CLIENT_EXAM_TEST): scripts/test_multi_client_exam.c common/message.o common/protocol.o common/framing.o
+	$(CC) $(CFLAGS) -o $@ $^
+
+test-multi-client-exam: server_app $(MULTI_CLIENT_EXAM_TEST)
+	./$(MULTI_CLIENT_EXAM_TEST)
+
 # Biên dịch Client
 client_app: client/client_main.o client/client_net.o client/ui.o client/exam_ui.o common/framing.o common/protocol.o common/message.o
 	$(CC) $(CFLAGS) -o $@ $^
@@ -56,6 +63,6 @@ common/message.o: common/message.c common/message.h common/protocol.h common/fra
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST) $(ROOM_JOIN_TEST) $(ROOM_START_TEST)
+	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST) $(ROOM_JOIN_TEST) $(ROOM_START_TEST) $(MULTI_CLIENT_EXAM_TEST)
 
-.PHONY: all clean test-room-concurrency test-room-join test-room-start
+.PHONY: all clean test-room-concurrency test-room-join test-room-start test-multi-client-exam

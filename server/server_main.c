@@ -340,6 +340,19 @@ static void handle_submit_exam(ClientSession *session, const char *payload){
     reply(session, OP_SUBMIT_EXAM, "SCORE: 8/10", 11);
 }
 
+static int parse_server_port(const char *text, int *port){
+    if(!text || !text[0] || !port) return 0;
+    for(const unsigned char *p = (const unsigned char *)text; *p; p++)
+        if(*p < '0' || *p > '9') return 0;
+
+    errno = 0;
+    char *end;
+    long value = strtol(text, &end, 10);
+    if(errno == ERANGE || *end != '\0' || value < 1 || value > 65535) return 0;
+    *port = (int)value;
+    return 1;
+}
+
 static int setup_server_socket(int port){
     int listenfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if(listenfd < 0){
@@ -368,7 +381,13 @@ static int setup_server_socket(int port){
     return listenfd;
 }
 
-int main(void){
+int main(int argc, char *argv[]){
+    int port = DEFAULT_PORT;
+    if(argc > 2 || (argc == 2 && !parse_server_port(argv[1], &port))){
+        fprintf(stderr, "Usage: %s [port]\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+
     if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0 ||
        db_exec_file(DB_SEED_PATH) != 0){
         fprintf(stderr, "[SERVER] Khong mo duoc CSDL. Hay chay server tu thu muc goc cua project.\n");
@@ -379,7 +398,7 @@ int main(void){
     if(logger_init(LOG_DEFAULT_PATH) == 0)
         printf("[SERVER] Ghi log vao %s\n", LOG_DEFAULT_PATH);
 
-    int listenfd = setup_server_socket(DEFAULT_PORT);
+    int listenfd = setup_server_socket(port);
     for(;;){
         struct sockaddr_in cliaddr;
         socklen_t clilen = sizeof(cliaddr);

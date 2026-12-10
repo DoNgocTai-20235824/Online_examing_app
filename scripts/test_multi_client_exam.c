@@ -1,0 +1,514 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "message.h"
+#include "protocol.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define HOST "127.0.0.1"
+#define CLIENT_COUNT 3
+#define PASSWORD "examtest"
+#define SERVER_WAIT_SECONDS 10
+#define MESSAGE_TIMEOUT_SECONDS 20
+
+typedef struct {
+    int id;
+    int is_owner;
+    char username[32];
+    char question_payload[MAX_PAYLOAD_SIZE + 1];
+    size_t question_payload_len;
+    char error[256];
+    int success;
+} ClientTask;
+
+static pthread_mutex_t state_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t state_changed = PTHREAD_COND_INITIALIZER;
+static int shared_room_id;
+static int joined_count;
+static int aborted;
+static int test_port;
+
+static void set_error(ClientTask *task, const char *message){
+    if(message != task->error)
+        snprintf(task->error, sizeof(task->error), "%s", message);
+    pthread_mutex_lock(&state_lock);
+    aborted = 1;
+    pthread_cond_broadcast(&state_changed);
+    pthread_mutex_unlock(&state_lock);
+}
+
+static int send_request(int sockfd, uint16_t opcode, const char *payload){
+    uint32_t payload_len = payload ? (uint32_t)strlen(payload) : 0;
+    return send_msg(sockfd, opcode, payload, payload_len) < 0 ? -1 : 0;
+}
+
+static int receive_message(int sockfd, uint16_t *opcode, char *payload,
+                           size_t payload_cap, size_t *payload_len){
+    Header header;
+    ssize_t received = recv_msg(sockfd, &header, payload,
+                                (uint32_t)(payload_cap - 1));
+    if(received < 0) return -1;
+    payload[received] = '\0';
+    if(opcode) *opcode = header.opcode;
+    if(payload_len) *payload_len = (size_t)received;
+    return 0;
+}
+
+static int request_response(int sockfd, uint16_t request_opcode,
+                            const char *request_payload,
+                            uint16_t expected_opcode, char *response,
+                            size_t response_cap){
+    uint16_t response_opcode;
+    if(send_request(sockfd, request_opcode, request_payload) != 0 ||
+       receive_message(sockfd, &response_opcode, response, response_cap, NULL) != 0)
+        return -1;
+    return response_opcode == expected_opcode ? 0 : -1;
+}
+
+static int response_is_ok(const char *response){
+    return strncmp(response, "100|", 4) == 0;
+}
+
+static int connect_server(void){
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if(sockfd < 0) return -1;
+
+    struct timeval timeout = {MESSAGE_TIMEOUT_SECONDS, 0};
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons((uint16_t)test_port);
+    if(inet_pton(AF_INET, HOST, &address.sin_addr) != 1 ||
+       connect(sockfd, (struct sockaddr *)&address, sizeof(address)) < 0){
+        close(sockfd);
+        return -1;
+    }
+    return sockfd;
+}
+
+static int register_and_login(ClientTask *task, int sockfd){
+    char credentials[sizeof(task->username) + sizeof(PASSWORD) + 2];
+    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    snprintf(credentials, sizeof(credentials), "%s|%s", task->username, PASSWORD);
+
+    if(request_response(sockfd, OP_REGISTER, credentials, OP_REGISTER,
+                        response, sizeof(response)) != 0 || !response_is_ok(response)){
+        snprintf(task->error, sizeof(task->error), "register failed: %.190s", response);
+        return -1;
+    }
+    if(request_response(sockfd, OP_LOGIN, credentials, OP_LOGIN,
+                        response, sizeof(response)) != 0 || !response_is_ok(response)){
+        snprintf(task->error, sizeof(task->error), "login failed: %.190s", response);
+        return -1;
+    }
+    return 0;
+}
+
+static int create_room(int sockfd, int *room_id, char *error, size_t error_cap){
+    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    if(request_response(sockfd, OP_CREATE_ROOM,
+                        "Multi client exam test|3|60", OP_CREATE_ROOM,
+                        response, sizeof(response)) != 0 || !response_is_ok(response)){
+        snprintf(error, error_cap, "create room failed: %.180s", response);
+        return -1;
+    }
+
+    char *last_separator = strrchr(response, '|');
+    char *end = NULL;
+    if(!last_separator || !last_separator[1]){
+        snprintf(error, error_cap, "invalid create-room response: %.180s", response);
+        return -1;
+    }
+    long parsed_id = strtol(last_separator + 1, &end, 10);
+    if(!end || *end != '\0' || parsed_id <= 0 || parsed_id > INT_MAX){
+        snprintf(error, error_cap, "invalid room ID in response: %.180s", response);
+        return -1;
+    }
+    *room_id = (int)parsed_id;
+    return 0;
+}
+
+static int receive_exam(ClientTask *task, int sockfd){
+    uint16_t opcode;
+    if(receive_message(sockfd, &opcode, task->question_payload,
+                       sizeof(task->question_payload),
+                       &task->question_payload_len) != 0 || opcode != OP_EXAM_QUESTION){
+        snprintf(task->error, sizeof(task->error), "did not receive exam questions");
+        return -1;
+    }
+    if(strncmp(task->question_payload, "100|3|60\n", 9) != 0){
+        snprintf(task->error, sizeof(task->error), "unexpected exam payload header: %.180s",
+                 task->question_payload);
+        return -1;
+    }
+    return 0;
+}
+
+static int submit_exam(ClientTask *task, int sockfd, int room_id){
+    char request[128];
+    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    snprintf(request, sizeof(request), "%d|A,B,C", room_id);
+    if(request_response(sockfd, OP_SUBMIT_EXAM, request, OP_SUBMIT_EXAM,
+                        response, sizeof(response)) != 0 ||
+       strncmp(response, "SCORE:", 6) != 0){
+        snprintf(task->error, sizeof(task->error), "exam submission failed: %.180s",
+                 response);
+        return -1;
+    }
+    return 0;
+}
+
+static void *client_thread(void *argument){
+    ClientTask *task = argument;
+    int sockfd = connect_server();
+    if(sockfd < 0){
+        set_error(task, "could not connect to test server");
+        return NULL;
+    }
+
+    if(register_and_login(task, sockfd) != 0){
+        set_error(task, task->error);
+        close(sockfd);
+        return NULL;
+    }
+
+    int room_id = 0;
+    if(task->is_owner){
+        if(create_room(sockfd, &room_id, task->error, sizeof(task->error)) != 0){
+            set_error(task, task->error);
+            close(sockfd);
+            return NULL;
+        }
+
+        pthread_mutex_lock(&state_lock);
+        shared_room_id = room_id;
+        pthread_cond_broadcast(&state_changed);
+        while(joined_count < CLIENT_COUNT - 1 && !aborted)
+            pthread_cond_wait(&state_changed, &state_lock);
+        int should_abort = aborted;
+        pthread_mutex_unlock(&state_lock);
+        if(should_abort){
+            snprintf(task->error, sizeof(task->error), "a candidate could not join the room");
+            close(sockfd);
+            return NULL;
+        }
+
+        char response[MAX_PAYLOAD_SIZE + 1] = {0};
+        if(request_response(sockfd, OP_START_EXAM, "", OP_START_EXAM,
+                            response, sizeof(response)) != 0 || !response_is_ok(response)){
+            snprintf(task->error, sizeof(task->error), "start exam failed: %.180s", response);
+            set_error(task, task->error);
+            close(sockfd);
+            return NULL;
+        }
+    } else {
+        pthread_mutex_lock(&state_lock);
+        while(shared_room_id == 0 && !aborted)
+            pthread_cond_wait(&state_changed, &state_lock);
+        room_id = shared_room_id;
+        int should_abort = aborted;
+        pthread_mutex_unlock(&state_lock);
+        if(should_abort){
+            snprintf(task->error, sizeof(task->error), "room owner could not create a room");
+            close(sockfd);
+            return NULL;
+        }
+
+        char room_id_text[32];
+        char response[MAX_PAYLOAD_SIZE + 1] = {0};
+        snprintf(room_id_text, sizeof(room_id_text), "%d", room_id);
+        if(request_response(sockfd, OP_JOIN_ROOM, room_id_text, OP_JOIN_ROOM,
+                            response, sizeof(response)) != 0 || !response_is_ok(response)){
+            snprintf(task->error, sizeof(task->error), "join room failed: %.180s", response);
+            set_error(task, task->error);
+            close(sockfd);
+            return NULL;
+        }
+
+        pthread_mutex_lock(&state_lock);
+        joined_count++;
+        pthread_cond_broadcast(&state_changed);
+        pthread_mutex_unlock(&state_lock);
+    }
+
+    if(receive_exam(task, sockfd) != 0 || submit_exam(task, sockfd, room_id) != 0){
+        set_error(task, task->error);
+        close(sockfd);
+        return NULL;
+    }
+
+    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    if(request_response(sockfd, OP_LOGOUT, "", OP_LOGOUT,
+                        response, sizeof(response)) != 0 || !response_is_ok(response)){
+        snprintf(task->error, sizeof(task->error), "logout failed: %.180s", response);
+        set_error(task, task->error);
+        close(sockfd);
+        return NULL;
+    }
+
+    task->success = 1;
+    close(sockfd);
+    return NULL;
+}
+
+static int join_path(char *path, size_t path_cap, const char *directory,
+                     const char *name){
+    size_t directory_len = strlen(directory);
+    size_t name_len = strlen(name);
+    if(directory_len + name_len + 2 > path_cap) return -1;
+    memcpy(path, directory, directory_len);
+    path[directory_len] = '/';
+    memcpy(path + directory_len + 1, name, name_len + 1);
+    return 0;
+}
+
+static int prepare_isolated_server(const char *root, char *work_dir,
+                                   size_t work_dir_cap, char *server_path,
+                                   size_t server_path_cap){
+    if(join_path(server_path, server_path_cap, root, "server_app") != 0){
+        fprintf(stderr, "Project path is too long\n");
+        return -1;
+    }
+    if(snprintf(work_dir, work_dir_cap, "/tmp/multi-client-exam-XXXXXX") >=
+       (int)work_dir_cap || !mkdtemp(work_dir)){
+        perror("mkdtemp");
+        return -1;
+    }
+
+    char database_dir[PATH_MAX];
+    char schema_path[PATH_MAX];
+    char seed_path[PATH_MAX];
+    char schema_link[PATH_MAX];
+    char seed_link[PATH_MAX];
+    if(join_path(database_dir, sizeof(database_dir), work_dir, "database") != 0 ||
+       join_path(schema_path, sizeof(schema_path), root, "database/schema.sql") != 0 ||
+       join_path(seed_path, sizeof(seed_path), root, "database/seed.sql") != 0 ||
+       join_path(schema_link, sizeof(schema_link), database_dir, "schema.sql") != 0 ||
+       join_path(seed_link, sizeof(seed_link), database_dir, "seed.sql") != 0){
+        fprintf(stderr, "Database path is too long\n");
+        return -1;
+    }
+    if(mkdir(database_dir, 0700) != 0 ||
+       symlink(schema_path, schema_link) != 0 ||
+       symlink(seed_path, seed_link) != 0){
+        perror("prepare isolated database");
+        return -1;
+    }
+    return 0;
+}
+
+static int choose_test_port(void){
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if(sockfd < 0) return -1;
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = 0;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    int result = bind(sockfd, (struct sockaddr *)&address, sizeof(address));
+    if(result != 0){
+        perror("reserve test port");
+        close(sockfd);
+        return -1;
+    }
+    socklen_t address_len = sizeof(address);
+    if(getsockname(sockfd, (struct sockaddr *)&address, &address_len) != 0){
+        perror("get test port");
+        close(sockfd);
+        return -1;
+    }
+    test_port = ntohs(address.sin_port);
+    close(sockfd);
+    return test_port;
+}
+
+static pid_t start_server(const char *server_path, const char *work_dir){
+    char log_path[PATH_MAX];
+    char port_text[16];
+    if(join_path(log_path, sizeof(log_path), work_dir, "server.log") != 0){
+        fprintf(stderr, "Server log path is too long\n");
+        return -1;
+    }
+    snprintf(port_text, sizeof(port_text), "%d", test_port);
+    int log_fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if(log_fd < 0){
+        perror("open server log");
+        return -1;
+    }
+
+    pid_t pid = fork();
+    if(pid < 0){
+        perror("fork server");
+        close(log_fd);
+        return -1;
+    }
+    if(pid == 0){
+        if(chdir(work_dir) != 0 || dup2(log_fd, STDOUT_FILENO) < 0 ||
+           dup2(log_fd, STDERR_FILENO) < 0)
+            _exit(EXIT_FAILURE);
+        close(log_fd);
+        execl(server_path, server_path, port_text, (char *)NULL);
+        _exit(EXIT_FAILURE);
+    }
+    close(log_fd);
+    return pid;
+}
+
+static int wait_for_server(pid_t server_pid){
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += SERVER_WAIT_SECONDS;
+
+    for(;;){
+        int status;
+        if(waitpid(server_pid, &status, WNOHANG) == server_pid){
+            fprintf(stderr, "Test server exited during startup\n");
+            return -1;
+        }
+
+        int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+        if(sockfd >= 0){
+            struct sockaddr_in address;
+            memset(&address, 0, sizeof(address));
+            address.sin_family = AF_INET;
+            address.sin_port = htons((uint16_t)test_port);
+            inet_pton(AF_INET, HOST, &address.sin_addr);
+            if(connect(sockfd, (struct sockaddr *)&address, sizeof(address)) == 0){
+                close(sockfd);
+                return 0;
+            }
+            close(sockfd);
+        }
+
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if(now.tv_sec >= deadline.tv_sec){
+            fprintf(stderr, "Timed out waiting for server on %s:%d\n", HOST,
+                    test_port);
+            return -1;
+        }
+        struct timespec pause = {0, 100000000};
+        nanosleep(&pause, NULL);
+    }
+}
+
+static void stop_server(pid_t server_pid){
+    if(server_pid <= 0) return;
+    if(kill(server_pid, SIGTERM) != 0 && errno != ESRCH) perror("stop server");
+    while(waitpid(server_pid, NULL, 0) < 0 && errno == EINTR){}
+}
+
+static void remove_work_dir(const char *work_dir){
+    char path[PATH_MAX];
+    char database_dir[PATH_MAX];
+    const char *files[] = {
+        "database/schema.sql", "database/seed.sql", "database/exam.db",
+        "database/exam.db-journal", "database/exam.db-wal", "database/exam.db-shm",
+        "server.log"
+    };
+    for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++){
+        if(join_path(path, sizeof(path), work_dir, files[i]) == 0)
+            unlink(path);
+    }
+    if(join_path(database_dir, sizeof(database_dir), work_dir, "database") == 0)
+        rmdir(database_dir);
+    rmdir(work_dir);
+}
+
+int main(void){
+    char root[PATH_MAX];
+    char work_dir[PATH_MAX];
+    char server_path[PATH_MAX];
+    if(!getcwd(root, sizeof(root))){
+        perror("getcwd");
+        return EXIT_FAILURE;
+    }
+    if(choose_test_port() < 0 ||
+       prepare_isolated_server(root, work_dir, sizeof(work_dir),
+                               server_path, sizeof(server_path)) != 0){
+        return EXIT_FAILURE;
+    }
+
+    pid_t server_pid = start_server(server_path, work_dir);
+    if(server_pid < 0){
+        return EXIT_FAILURE;
+    }
+    if(wait_for_server(server_pid) != 0){
+        stop_server(server_pid);
+        fprintf(stderr, "Server log: %s/server.log\n", work_dir);
+        return EXIT_FAILURE;
+    }
+
+    ClientTask clients[CLIENT_COUNT];
+    pthread_t threads[CLIENT_COUNT];
+    memset(clients, 0, sizeof(clients));
+    shared_room_id = 0;
+    joined_count = 0;
+    aborted = 0;
+
+    int created = 0;
+    for(int i = 0; i < CLIENT_COUNT; i++){
+        clients[i].id = i;
+        clients[i].is_owner = (i == 0);
+        snprintf(clients[i].username, sizeof(clients[i].username),
+                 "exam_%ld_%d", (long)getpid(), i);
+        int result = pthread_create(&threads[i], NULL, client_thread, &clients[i]);
+        if(result != 0){
+            fprintf(stderr, "Could not create client thread: %s\n", strerror(result));
+            set_error(&clients[i], "could not create client thread");
+            break;
+        }
+        created++;
+    }
+    for(int i = 0; i < created; i++) pthread_join(threads[i], NULL);
+
+    stop_server(server_pid);
+
+    int passed_count = 0;
+    for(int i = 0; i < CLIENT_COUNT; i++)
+        if(clients[i].success) passed_count++;
+
+    if(passed_count == CLIENT_COUNT){
+        int same_exam = 1;
+        for(int i = 1; i < CLIENT_COUNT; i++){
+            if(clients[i].question_payload_len != clients[0].question_payload_len ||
+               memcmp(clients[i].question_payload, clients[0].question_payload,
+                      clients[0].question_payload_len) != 0)
+                same_exam = 0;
+        }
+        if(same_exam){
+            printf("PASS: %d clients received the same exam and submitted room %d\n",
+                   CLIENT_COUNT, shared_room_id);
+            remove_work_dir(work_dir);
+            return EXIT_SUCCESS;
+        }
+        fprintf(stderr, "FAIL: clients received different exam questions\n");
+    }
+
+    for(int i = 0; i < CLIENT_COUNT; i++)
+        fprintf(stderr, "Client %d (%s): %s\n", i, clients[i].username,
+                clients[i].error[0] ? clients[i].error :
+                (clients[i].success ? "passed" : "did not complete the exam"));
+    fprintf(stderr, "FAIL: only %d/%d clients completed the exam\n",
+            passed_count, CLIENT_COUNT);
+    fprintf(stderr, "Server log: %s/server.log\n", work_dir);
+    return EXIT_FAILURE;
+}
