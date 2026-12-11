@@ -21,7 +21,9 @@
 #include <unistd.h>
 
 #define HOST "127.0.0.1"
-#define CLIENT_COUNT 3
+#define CLIENT_COUNT 20
+#define DISCONNECT_CLIENT_COUNT 1
+#define TOTAL_CLIENT_COUNT (CLIENT_COUNT + DISCONNECT_CLIENT_COUNT)
 #define PASSWORD "examtest"
 #define SERVER_WAIT_SECONDS 10
 #define MESSAGE_TIMEOUT_SECONDS 20
@@ -29,6 +31,7 @@
 typedef struct {
     int id;
     int is_owner;
+    int disconnect_during_exam;
     char username[32];
     char question_payload[MAX_PAYLOAD_SIZE + 1];
     size_t question_payload_len;
@@ -42,6 +45,7 @@ static int shared_room_id;
 static int joined_count;
 static int aborted;
 static int test_port;
+static int disconnect_count;
 
 static void set_error(ClientTask *task, const char *message){
     if(message != task->error)
@@ -201,7 +205,7 @@ static void *client_thread(void *argument){
         pthread_mutex_lock(&state_lock);
         shared_room_id = room_id;
         pthread_cond_broadcast(&state_changed);
-        while(joined_count < CLIENT_COUNT - 1 && !aborted)
+        while(joined_count < TOTAL_CLIENT_COUNT - 1 && !aborted)
             pthread_cond_wait(&state_changed, &state_lock);
         int should_abort = aborted;
         pthread_mutex_unlock(&state_lock);
@@ -249,7 +253,23 @@ static void *client_thread(void *argument){
         pthread_mutex_unlock(&state_lock);
     }
 
-    if(receive_exam(task, sockfd) != 0 || submit_exam(task, sockfd, room_id) != 0){
+    if(receive_exam(task, sockfd) != 0){
+        set_error(task, task->error);
+        close(sockfd);
+        return NULL;
+    }
+
+    if(task->disconnect_during_exam){
+        close(sockfd);
+        pthread_mutex_lock(&state_lock);
+        disconnect_count++;
+        pthread_cond_broadcast(&state_changed);
+        pthread_mutex_unlock(&state_lock);
+        task->success = 1;
+        return NULL;
+    }
+
+    if(submit_exam(task, sockfd, room_id) != 0){
         set_error(task, task->error);
         close(sockfd);
         return NULL;
@@ -341,34 +361,34 @@ static int choose_test_port(void){
 }
 
 static pid_t start_server(const char *server_path, const char *work_dir){
-    char log_path[PATH_MAX];
+    char output_path[PATH_MAX];
     char port_text[16];
-    if(join_path(log_path, sizeof(log_path), work_dir, "server.log") != 0){
-        fprintf(stderr, "Server log path is too long\n");
+    if(join_path(output_path, sizeof(output_path), work_dir, "server.out") != 0){
+        fprintf(stderr, "Server output path is too long\n");
         return -1;
     }
     snprintf(port_text, sizeof(port_text), "%d", test_port);
-    int log_fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if(log_fd < 0){
-        perror("open server log");
+    int output_fd = open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if(output_fd < 0){
+        perror("open server output");
         return -1;
     }
 
     pid_t pid = fork();
     if(pid < 0){
         perror("fork server");
-        close(log_fd);
+        close(output_fd);
         return -1;
     }
     if(pid == 0){
-        if(chdir(work_dir) != 0 || dup2(log_fd, STDOUT_FILENO) < 0 ||
-           dup2(log_fd, STDERR_FILENO) < 0)
+        if(chdir(work_dir) != 0 || dup2(output_fd, STDOUT_FILENO) < 0 ||
+           dup2(output_fd, STDERR_FILENO) < 0)
             _exit(EXIT_FAILURE);
-        close(log_fd);
+        close(output_fd);
         execl(server_path, server_path, port_text, (char *)NULL);
         _exit(EXIT_FAILURE);
     }
-    close(log_fd);
+    close(output_fd);
     return pid;
 }
 
@@ -422,7 +442,7 @@ static void remove_work_dir(const char *work_dir){
     const char *files[] = {
         "database/schema.sql", "database/seed.sql", "database/exam.db",
         "database/exam.db-journal", "database/exam.db-wal", "database/exam.db-shm",
-        "server.log"
+        "server.log", "server.out"
     };
     for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++){
         if(join_path(path, sizeof(path), work_dir, files[i]) == 0)
@@ -431,6 +451,21 @@ static void remove_work_dir(const char *work_dir){
     if(join_path(database_dir, sizeof(database_dir), work_dir, "database") == 0)
         rmdir(database_dir);
     rmdir(work_dir);
+}
+
+static int count_log_entries(const char *log_path, const char *entry){
+    FILE *log = fopen(log_path, "r");
+    if(!log) return -1;
+
+    char *line = NULL;
+    size_t capacity = 0;
+    int count = 0;
+    while(getline(&line, &capacity, log) >= 0)
+        if(strstr(line, entry)) count++;
+
+    free(line);
+    if(fclose(log) != 0) return -1;
+    return count;
 }
 
 int main(void){
@@ -457,17 +492,19 @@ int main(void){
         return EXIT_FAILURE;
     }
 
-    ClientTask clients[CLIENT_COUNT];
-    pthread_t threads[CLIENT_COUNT];
+    ClientTask clients[TOTAL_CLIENT_COUNT];
+    pthread_t threads[TOTAL_CLIENT_COUNT];
     memset(clients, 0, sizeof(clients));
     shared_room_id = 0;
     joined_count = 0;
     aborted = 0;
+    disconnect_count = 0;
 
     int created = 0;
-    for(int i = 0; i < CLIENT_COUNT; i++){
+    for(int i = 0; i < TOTAL_CLIENT_COUNT; i++){
         clients[i].id = i;
         clients[i].is_owner = (i == 0);
+        clients[i].disconnect_during_exam = (i == TOTAL_CLIENT_COUNT - 1);
         snprintf(clients[i].username, sizeof(clients[i].username),
                  "exam_%ld_%d", (long)getpid(), i);
         int result = pthread_create(&threads[i], NULL, client_thread, &clients[i]);
@@ -480,35 +517,60 @@ int main(void){
     }
     for(int i = 0; i < created; i++) pthread_join(threads[i], NULL);
 
-    stop_server(server_pid);
-
     int passed_count = 0;
-    for(int i = 0; i < CLIENT_COUNT; i++)
+    for(int i = 0; i < TOTAL_CLIENT_COUNT; i++)
         if(clients[i].success) passed_count++;
 
-    if(passed_count == CLIENT_COUNT){
+    int server_alive = 0;
+    if(created == TOTAL_CLIENT_COUNT && passed_count == TOTAL_CLIENT_COUNT){
+        int status;
+        server_alive = waitpid(server_pid, &status, WNOHANG) == 0;
+    }
+
+    stop_server(server_pid);
+
+    if(passed_count == TOTAL_CLIENT_COUNT && server_alive &&
+       disconnect_count == DISCONNECT_CLIENT_COUNT){
         int same_exam = 1;
-        for(int i = 1; i < CLIENT_COUNT; i++){
+        for(int i = 1; i < TOTAL_CLIENT_COUNT; i++){
             if(clients[i].question_payload_len != clients[0].question_payload_len ||
                memcmp(clients[i].question_payload, clients[0].question_payload,
                       clients[0].question_payload_len) != 0)
                 same_exam = 0;
         }
         if(same_exam){
-            printf("PASS: %d clients received the same exam and submitted room %d\n",
-                   CLIENT_COUNT, shared_room_id);
+            char log_path[PATH_MAX];
+            if(join_path(log_path, sizeof(log_path), work_dir, "server.log") != 0){
+                fprintf(stderr, "Server log path is too long\n");
+                return EXIT_FAILURE;
+            }
+            int submit_entries = count_log_entries(log_path, "opcode=7(SUBMIT_EXAM)");
+            int logout_entries = count_log_entries(log_path, "opcode=9(LOGOUT)");
+            if(submit_entries != CLIENT_COUNT || logout_entries != CLIENT_COUNT){
+                fprintf(stderr,
+                        "FAIL: expected %d submit and logout log entries, got %d and %d\n",
+                        CLIENT_COUNT, submit_entries, logout_entries);
+                fprintf(stderr, "Server log: %s\n", log_path);
+                return EXIT_FAILURE;
+            }
+            printf("PASS: %d clients received the same exam, submitted, and logged out; "
+                   "%d extra client disconnected during the exam; server stayed alive "
+                   "(room %d; submit log entries=%d; logout log entries=%d)\n",
+                   CLIENT_COUNT, DISCONNECT_CLIENT_COUNT, shared_room_id,
+                   submit_entries, logout_entries);
             remove_work_dir(work_dir);
             return EXIT_SUCCESS;
         }
         fprintf(stderr, "FAIL: clients received different exam questions\n");
     }
 
-    for(int i = 0; i < CLIENT_COUNT; i++)
+    for(int i = 0; i < TOTAL_CLIENT_COUNT; i++)
         fprintf(stderr, "Client %d (%s): %s\n", i, clients[i].username,
                 clients[i].error[0] ? clients[i].error :
                 (clients[i].success ? "passed" : "did not complete the exam"));
-    fprintf(stderr, "FAIL: only %d/%d clients completed the exam\n",
-            passed_count, CLIENT_COUNT);
+    fprintf(stderr, "FAIL: only %d/%d test clients completed; server_alive=%d, "
+            "disconnected=%d/%d\n", passed_count, TOTAL_CLIENT_COUNT, server_alive,
+            disconnect_count, DISCONNECT_CLIENT_COUNT);
     fprintf(stderr, "Server log: %s/server.log\n", work_dir);
     return EXIT_FAILURE;
 }

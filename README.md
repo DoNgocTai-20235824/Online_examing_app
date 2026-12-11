@@ -1,14 +1,19 @@
 Lê Thị Thu Hằng, Đỗ Ngọc Tài
 
-## Kiểm thử nhiều client cùng thi
+## Kiểm thử stress nhiều client cùng thi
 
-Chạy `make clean && make all`, đảm bảo cổng `9000` đang trống, sau đó chạy:
+Chạy `make clean && make all`, sau đó:
 
 ```sh
-python3 scripts/test_multi_client_exam.py
+make test-multi-client-exam
 ```
 
-Script tự khởi chạy server và ba client trên localhost, dùng cơ sở dữ liệu tạm
-tạo từ `database/schema.sql` và `database/seed.sql`, rồi đăng ký tài khoản,
-tạo phòng, tham gia, nhận cùng đề và nộp bài. Dữ liệu kiểm thử được xóa khi
-script kết thúc.
+Test khởi chạy server cô lập trên một cổng tạm, tạo 20 client đồng thời cùng
+đăng ký, tham gia một phòng, nhận cùng đề, nộp bài và đăng xuất. Một client
+phụ ngắt kết nối giữa kỳ thi; test xác nhận server vẫn sống và kiểm tra log có
+đủ 20 request nộp bài cùng 20 request đăng xuất. Cơ sở dữ liệu và log test
+được tạo trong thư mục tạm.
+
+Lưu ý: handler `OP_SUBMIT_EXAM` hiện trả điểm giả `SCORE: 8/10`; test này kiểm
+tra đường truyền và phản hồi hiện có, không kiểm tra chấm điểm hay lưu bảng
+điểm thật.
