@@ -46,6 +46,15 @@ int client_exam_should_stop(int sockfd);
 int client_take_exam_result(int sockfd, char *payload, size_t payload_cap);
 
 /**
+ * @brief Chờ tối đa timeout_ms mili giây để nhận push OP_EXAM_RESULT rồi lấy nó.
+ *        Dùng khi nộp bài bị 208 vì server vừa kết thúc phòng: kết quả do server
+ *        chấm có thể tới ngay sau phản hồi 208.
+ * @return 1: đã lấy; 0: hết thời gian chờ; -1: kết nối không hợp lệ.
+ */
+int client_wait_exam_result(int sockfd, char *payload, size_t payload_cap,
+                            int timeout_ms);
+
+/**
  * @brief Xóa push kết quả cũ trước khi chờ đề thi tiếp theo.
  */
 void client_clear_exam_result(int sockfd);

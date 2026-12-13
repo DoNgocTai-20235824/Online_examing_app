@@ -8,6 +8,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include "protocol.h"
 #include "status.h"
 #include <message.h>
@@ -464,6 +466,41 @@ static void handle_view_result(ClientSession *session, const char *payload){
     reply(session, OP_VIEW_RESULT, message, (uint32_t)strlen(message));
 }
 
+/*
+ * Luồng timer: mỗi giây gọi room_tick() (khóa g_lock, quét phòng RUNNING,
+ * finish_room cho phòng hết giờ). Sau khi room_tick đã nhả g_lock mới gửi
+ * OP_EXAM_RESULT "100|dung|tong" cho người chưa nộp còn kết nối.
+ */
+static void *timer_thread(void *arg){
+    (void)arg;
+    size_t cap = (size_t)MAX_ROOMS * MAX_ROOM_MEMBERS;
+    ExamNotice *notices = malloc(cap * sizeof(*notices));
+    if(!notices){
+        fprintf(stderr, "[TIMER] Out of memory, exam results will not be pushed\n");
+        cap = 0;
+    }
+
+    for(;;){
+        sleep(1);                           // Không giữ khóa nào trong lúc ngủ
+        size_t count = 0;
+        room_tick(time(NULL), notices, cap, &count);
+
+        for(size_t i = 0; i < count; i++){
+            const ExamNotice *n = &notices[i];
+            char payload[64];
+            int len = snprintf(payload, sizeof(payload), "%d|%d|%d",
+                               ST_OK, n->correct, n->total);
+            int sent = len > 0 &&
+                       session_reply_by_username(n->username, OP_EXAM_RESULT,
+                                                 payload, (uint32_t)len) >= 0;
+            log_event("EXAM_RESULT", n->room_id, n->username,
+                      sent ? "push=sent" : "push=offline");
+        }
+    }
+    free(notices);
+    return NULL;
+}
+
 static int parse_server_port(const char *text, int *port){
     if(!text || !text[0] || !port) return 0;
     for(const unsigned char *p = (const unsigned char *)text; *p; p++)
@@ -513,6 +550,10 @@ int main(int argc, char *argv[]){
         fprintf(stderr, "Usage: %s [port]\n", argv[0]);
         return EXIT_FAILURE;
     }
+
+    // Client rớt giữa chừng: ghi vào socket đã đóng sinh SIGPIPE làm chết cả
+    // server (vd luồng timer push kết quả). Bỏ qua để send trả lỗi EPIPE.
+    signal(SIGPIPE, SIG_IGN);
 
     if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0 ||
        db_exec_file(DB_SEED_PATH) != 0){

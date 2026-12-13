@@ -38,4 +38,15 @@ const char *opcode_name(uint16_t opcode);
 void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
                  int result);
 
+/**
+ * Ghi một dòng log cho sự kiện do server tự phát sinh (không có request),
+ * vd luồng timer kết thúc phòng:
+ *   [2026-12-13 16:40:02] event=FINISH_ROOM room=3 user=- reason=time_up submitted=2/3
+ * @param event   tên sự kiện (FINISH_ROOM, AUTO_GRADE, EXAM_RESULT, ...)
+ * @param room_id phòng liên quan; <= 0 thì không ghi trường room
+ * @param user    username liên quan (NULL/rỗng -> "-")
+ * @param detail  thông tin thêm dạng "khoa=gia_tri ..." (NULL -> bỏ qua)
+ */
+void log_event(const char *event, int room_id, const char *user, const char *detail);
+
 #endif

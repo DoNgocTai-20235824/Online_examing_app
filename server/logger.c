@@ -49,13 +49,30 @@ const char *opcode_name(uint16_t opcode){
     }
 }
 
-void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
-                 int result){
-    char ts[32];
+/* Thời điểm hiện tại dạng "YYYY-MM-DD HH:MM:SS" */
+static void format_now(char *ts, size_t cap){
     time_t now = time(NULL);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
-    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm_now);
+    strftime(ts, cap, "%Y-%m-%d %H:%M:%S", &tm_now);
+}
+
+/* Ghi một dòng ra màn hình và file log (giữ g_log_lock trong lúc ghi) */
+static void write_line(const char *line){
+    pthread_mutex_lock(&g_log_lock);
+    fputs(line, stdout);
+    fflush(stdout);
+    if(g_log_file){
+        fputs(line, g_log_file);
+        fflush(g_log_file);
+    }
+    pthread_mutex_unlock(&g_log_lock);
+}
+
+void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
+                 int result){
+    char ts[32];
+    format_now(ts, sizeof(ts));
 
     char result_text[16];
     if(result < 0) snprintf(result_text, sizeof(result_text), "-");
@@ -71,13 +88,20 @@ void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
              (user && user[0]) ? user : "-",
              (unsigned)opcode, opcode_name(opcode),
              room_text, result_text);
+    write_line(line);
+}
 
-    pthread_mutex_lock(&g_log_lock);
-    fputs(line, stdout);
-    fflush(stdout);
-    if(g_log_file){
-        fputs(line, g_log_file);
-        fflush(g_log_file);
-    }
-    pthread_mutex_unlock(&g_log_lock);
+void log_event(const char *event, int room_id, const char *user, const char *detail){
+    char ts[32];
+    format_now(ts, sizeof(ts));
+
+    char room_text[24] = "";
+    if(room_id > 0) snprintf(room_text, sizeof(room_text), " room=%d", room_id);
+
+    char line[256];
+    snprintf(line, sizeof(line), "[%s] event=%s%s user=%s%s%s\n",
+             ts, (event && event[0]) ? event : "-", room_text,
+             (user && user[0]) ? user : "-",
+             (detail && detail[0]) ? " " : "", detail ? detail : "");
+    write_line(line);
 }

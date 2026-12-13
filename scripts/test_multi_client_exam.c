@@ -182,35 +182,40 @@ static int submit_exam(ClientTask *task, int sockfd, int room_id){
     return 0;
 }
 
-static int receive_exam_result(ClientTask *task, int sockfd){
-    uint16_t opcode;
-    char payload[MAX_PAYLOAD_SIZE + 1];
-    if(receive_message(sockfd, &opcode, payload, sizeof(payload), NULL) != 0 ||
-       opcode != OP_EXAM_RESULT){
-        snprintf(task->error, sizeof(task->error), "did not receive exam result");
-        return -1;
-    }
-
-    int status, correct, total;
-    if(sscanf(payload, "%d|%d|%d", &status, &correct, &total) != 3 ||
-       status != 100 || total != 3 || correct < 0 || correct > total){
-        snprintf(task->error, sizeof(task->error), "invalid exam result: %.180s",
-                 payload);
-        return -1;
-    }
-    return 0;
-}
-
 static int verify_room_results(int sockfd, int room_id, char *error,
                                size_t error_cap){
     char request[32];
-    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    char response[MAX_PAYLOAD_SIZE + 1];
     snprintf(request, sizeof(request), "%d", room_id);
-    if(request_response(sockfd, OP_VIEW_RESULT, request, OP_VIEW_RESULT,
-                        response, sizeof(response)) != 0 ||
-       strncmp(response, "100|21\n", 7) != 0){
-        snprintf(error, error_cap, "room results incomplete: %.180s", response);
+    struct timespec deadline;
+    if(clock_gettime(CLOCK_MONOTONIC, &deadline) != 0){
+        snprintf(error, error_cap, "could not read monotonic clock");
         return -1;
+    }
+    deadline.tv_sec += MESSAGE_TIMEOUT_SECONDS;
+
+    for(;;){
+        if(request_response(sockfd, OP_VIEW_RESULT, request, OP_VIEW_RESULT,
+                            response, sizeof(response)) != 0){
+            snprintf(error, error_cap, "could not query room results: %.160s",
+                     response);
+            return -1;
+        }
+        if(strncmp(response, "100|21\n", 7) == 0) break;
+        if(strncmp(response, "207|", 4) != 0){
+            snprintf(error, error_cap, "room results request failed: %.160s",
+                     response);
+            return -1;
+        }
+
+        struct timespec now;
+        if(clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+           now.tv_sec >= deadline.tv_sec){
+            snprintf(error, error_cap, "timed out waiting for room results");
+            return -1;
+        }
+        struct timespec pause = {0, 250000000};
+        nanosleep(&pause, NULL);
     }
 
     int lines = 0;
@@ -321,12 +326,6 @@ static void *client_thread(void *argument){
     }
 
     if(submit_exam(task, sockfd, room_id) != 0){
-        set_error(task, task->error);
-        close(sockfd);
-        return NULL;
-    }
-
-    if(receive_exam_result(task, sockfd) != 0){
         set_error(task, task->error);
         close(sockfd);
         return NULL;
