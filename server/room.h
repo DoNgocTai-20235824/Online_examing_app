@@ -59,6 +59,7 @@ int room_start_exam(ClientSession *owner, char *out_payload,
 /**
  * Nộp bài thi trong phòng (OP_SUBMIT_EXAM). Kiểm tra, chấm và lưu DB trong
  * cùng một lần giữ g_lock, nên hai lần nộp đồng thời chỉ một lần được tính.
+ * Nếu đây là người cuối cùng nộp, phòng được kết thúc (finish_room) ngay.
  * @param room_id  Phòng client ghi trong payload; <= 0 thì lấy phòng của phiên
  *                 (hoặc phòng RUNNING có tên người này, khi họ kết nối lại).
  * @param answers  Bài làm dạng grade(): mỗi câu một ký tự A-D hoặc '-'.
@@ -75,16 +76,25 @@ int room_submit_exam(ClientSession *member, int room_id, const char *answers,
                      time_t now, int *out_correct, int *out_total,
                      int *out_room_id);
 
+/** Kết quả cần push (OP_EXAM_RESULT) cho một người bị chấm tự động khi hết giờ */
+typedef struct {
+    char username[ROOM_USERNAME_MAX + 1];
+    int room_id;
+    int correct;
+    int total;
+} ExamNotice;
+
 /**
  * Một nhịp của luồng timer: khóa g_lock, quét các phòng RUNNING; phòng đã quá
- * end_time + SUBMIT_GRACE_SEC hoặc mọi thành viên đã nộp thì kết thúc
- * (chuyển FINISHED cả trong bộ nhớ lẫn DB).
+ * end_time + SUBMIT_GRACE_SEC (hoặc mọi thành viên đã nộp) thì gọi finish_room:
+ * chấm 0 điểm và lưu DB cho người chưa nộp, chuyển FINISHED, ghi log.
+ * Người chưa nộp còn kết nối (fd != -1) được thêm vào notices để caller gửi
+ * OP_EXAM_RESULT SAU KHI đã nhả g_lock.
+ * @param notices  Mảng nhận thông báo (có thể NULL nếu cap = 0).
+ * @param out_notice_count  Số thông báo đã ghi (có thể NULL).
  * @return Số phòng vừa kết thúc ở nhịp này.
  */
-int room_tick(time_t now);
-
-/** Luồng timer: gọi room_tick() mỗi giây, chạy suốt đời server. */
-void *timer_thread(void *arg);
+int room_tick(time_t now, ExamNotice *notices, size_t cap, size_t *out_notice_count);
 
 void room_leave(ClientSession *member);
 
