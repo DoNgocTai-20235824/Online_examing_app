@@ -13,6 +13,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <pthread.h>
+#include <time.h>
 
 typedef struct {
     int sockfd;
@@ -48,11 +49,12 @@ static void* recv_thread_func(void* arg){
         ssize_t ret = recv_msg(g_ctx.sockfd, &hdr, buf, MAX_PAYLOAD_SIZE);
         if(ret < 0){
             pthread_mutex_lock(&g_ctx.lock);
+            int unexpected = g_ctx.is_running;   // 0 nếu chính client chủ động ngắt
             g_ctx.is_running = 0;
             g_ctx.request_pending = 0;
             pthread_cond_broadcast(&g_ctx.cond);
             pthread_mutex_unlock(&g_ctx.lock);
-            printf("\n[NET] Mất kết nối tới Server.\n");
+            if(unexpected) printf("\n[NET] Mất kết nối tới Server.\n");
             break;
         }
         buf[ret] = '\0';
@@ -268,6 +270,34 @@ int client_take_exam_result(int sockfd, char *payload, size_t payload_cap){
     g_ctx.exam_result_payload[0] = '\0';
     pthread_mutex_unlock(&g_ctx.lock);
     return 1;
+}
+
+int client_wait_exam_result(int sockfd, char *payload, size_t payload_cap,
+                            int timeout_ms){
+    if(sockfd < 0 || !payload || payload_cap == 0 || timeout_ms < 0) return -1;
+
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if(deadline.tv_nsec >= 1000000000L){
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    pthread_mutex_lock(&g_ctx.lock);
+    if(g_ctx.sockfd != sockfd){
+        pthread_mutex_unlock(&g_ctx.lock);
+        return -1;
+    }
+    while(g_ctx.is_running && !g_ctx.exam_result_pending){
+        if(pthread_cond_timedwait(&g_ctx.cond, &g_ctx.lock, &deadline) != 0)
+            break;                          // Hết thời gian chờ
+    }
+    int pending = g_ctx.exam_result_pending;
+    pthread_mutex_unlock(&g_ctx.lock);
+    if(!pending) return 0;
+    return client_take_exam_result(sockfd, payload, payload_cap);
 }
 
 void client_clear_exam_result(int sockfd){

@@ -518,6 +518,21 @@ static int exam_result_arrived(void *context){
     return sockfd && client_exam_should_stop(*sockfd);
 }
 
+/* In điểm từ payload "100|dung|tong" (phản hồi SUBMIT_EXAM hoặc push EXAM_RESULT) */
+static void show_exam_result(const char *payload){
+    int status, score, total;
+    if(sscanf(payload, "%d|%d|%d", &status, &score, &total) == 3 &&
+       status == ST_OK && total > 0 && score >= 0 && score <= total){
+        term_title("========== KẾT QUẢ BÀI THI ==========");
+        printf("%sBạn đúng %d/%d câu%s (%.1f điểm).\n",
+               term_c(TERM_BOLD TERM_GREEN), score, total, term_c(TERM_RESET),
+               10.0 * score / total);
+        printf("Xem bảng điểm cả phòng ở mục \"Xem kết quả phòng\" khi phòng kết thúc.\n");
+    } else {
+        term_error("Kết quả nhận từ server không hợp lệ: %s", payload);
+    }
+}
+
 static int ui_waiting_for_exam_start(int sockfd){
     char *payload = malloc(MAX_PAYLOAD_SIZE + 1);
     if(!payload){
@@ -552,29 +567,23 @@ static int ui_waiting_for_exam_start(int sockfd){
     ExamOutcome outcome = exam_run_interruptible(
         questions, count, duration, answers,
         exam_result_arrived, &exam_sockfd);
+
+    /* 1. Server đã thu bài (hết giờ) và push OP_EXAM_RESULT trong lúc đang làm */
     if(outcome == EXAM_SERVER_RESULT){
         char result_payload[MAX_PAYLOAD_SIZE + 1];
-        rc = client_take_exam_result(sockfd, result_payload,
-                                     sizeof(result_payload));
+        rc = client_take_exam_result(sockfd, result_payload, sizeof(result_payload));
         if(rc < 0){
             printf("\n");
             term_error("Không thể đọc kết quả thi từ server.");
             return -1;
         }
-        if(rc == 1){
-            int status, score, total;
-            if(sscanf(result_payload, "%d|%d|%d", &status, &score, &total) == 3 &&
-               status == ST_OK){
-                term_title("========== HẾT GIỜ: BẠN ĐÚNG %d/%d CÂU ==========",
-                       score, total);
-            } else {
-                printf("\n========== KẾT QUẢ BÀI THI ==========\n%s\n",
-                       result_payload);
-            }
-        }
+        printf("\n");
+        term_warn("HẾT GIỜ! Server đã thu bài.");
+        if(rc == 1) show_exam_result(result_payload);
         return 0;
     }
 
+    /* 2. Nộp bài: chủ động nộp sớm, hết giờ trên đồng hồ của client, hoặc hết dữ liệu nhập */
     if(outcome == EXAM_EOF)
         printf("\nKhông còn dữ liệu nhập, nộp phần bài đã làm.\n");
 
@@ -583,26 +592,35 @@ static int ui_waiting_for_exam_start(int sockfd){
         term_error("Hết bộ nhớ.");
         return 0;
     }
-    rc = client_request(sockfd, OP_SUBMIT_EXAM, answers, resp,
-                        MAX_PAYLOAD_SIZE + 1);
+    printf("Đang nộp bài...\n");
+    fflush(stdout);
+    rc = client_request(sockfd, OP_SUBMIT_EXAM, answers, resp, MAX_PAYLOAD_SIZE + 1);
     if(rc < 0){
         free(resp);
         return -1;
     }
-    if(rc != ST_OK){
-        print_result(rc, resp);
+    if(rc == ST_OK){
+        show_exam_result(resp);
         free(resp);
         return 0;
     }
 
-    int status, score, total;
-    if(sscanf(resp, "%d|%d|%d", &status, &score, &total) == 3 &&
-       status == ST_OK){
-        term_title("========== KẾT QUẢ: BẠN ĐÚNG %d/%d CÂU ==========",
-               score, total);
-    } else {
-        printf("\nKết quả nộp bài: %s\n", resp);
+    /* 208 sát giờ: server vừa kết thúc phòng và đã tự chấm bài này; kết quả
+       push OP_EXAM_RESULT có thể đã tới hoặc tới ngay sau phản hồi 208 */
+    if(rc == ST_SUBMIT_REJECTED){
+        int got = client_wait_exam_result(sockfd, resp, MAX_PAYLOAD_SIZE + 1, 1500);
+        if(got < 0){
+            free(resp);
+            return -1;
+        }
+        if(got == 1){
+            term_warn("HẾT GIỜ! Server đã thu bài trước khi bài nộp tới nơi.");
+            show_exam_result(resp);
+            free(resp);
+            return 0;
+        }
     }
+    print_result(rc, resp);
     free(resp);
     return 0;
 }
