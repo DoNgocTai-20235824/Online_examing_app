@@ -2,10 +2,10 @@
 #include "status.h"
 #include "db/db_query.h"
 #include "grade.h"
+#include "logger.h"
 #include <stdio.h>
 #include <time.h>
 #include <string.h>
-#include <unistd.h>
 
 /*
  * Lock nesting order: g_lock -> ClientSession.send_lock -> db_lock.
@@ -279,6 +279,71 @@ static Room *find_room_unlocked(int room_id){
     return NULL;
 }
 
+/* Mọi thành viên đã nộp bài? (gọi khi đang giữ g_lock) */
+static int all_submitted(const Room *room){
+    if(room->member_count == 0) return 0;
+    for(int i = 0; i < room->member_count; i++)
+        if(!room->members[i].submitted) return 0;
+    return 1;
+}
+
+/*
+ * finish_room (gọi khi đang giữ g_lock; thứ tự khóa g_lock -> db_lock):
+ *   1. Người chưa nộp bị chấm 0 điểm (bài rỗng) và lưu vào DB.
+ *   2. Người chưa nộp mà còn kết nối được thêm vào notices; caller gửi
+ *      OP_EXAM_RESULT "100|0|tong" sau khi nhả g_lock.
+ *   3. Chuyển phòng sang FINISHED trong DB rồi trong bộ nhớ.
+ *   4. Ghi log AUTO_GRADE cho từng người chưa nộp và FINISH_ROOM cho phòng.
+ * @return 1 nếu đã chuyển FINISHED; 0 nếu lỗi DB (nhịp timer sau thử lại).
+ */
+static int finish_room_locked(Room *room, time_t now, const char *reason,
+                              ExamNotice *notices, size_t cap, size_t *count){
+    int total = room->num_questions;
+    int submitted_before = 0, auto_graded = 0;
+    char detail[128];
+
+    for(int i = 0; i < room->member_count; i++){
+        Participant *p = &room->members[i];
+        if(p->submitted){
+            submitted_before++;
+            continue;
+        }
+        int status = db_save_result(room->id, p->username, 0, total, (long)now);
+        if(status != ST_OK && status != ST_SUBMIT_REJECTED){
+            snprintf(detail, sizeof(detail), "score=0/%d result=%d", total, status);
+            log_event("AUTO_GRADE", room->id, p->username, detail);
+            continue;                       // Lỗi DB: để nhịp sau thử lại
+        }
+        p->submitted = 1;
+        p->correct = 0;
+        p->submit_time = now;
+        auto_graded++;
+        snprintf(detail, sizeof(detail), "score=0/%d result=%d", total, ST_OK);
+        log_event("AUTO_GRADE", room->id, p->username, detail);
+
+        if(p->fd != -1 && notices && count && *count < cap){
+            ExamNotice *n = &notices[(*count)++];
+            snprintf(n->username, sizeof(n->username), "%s", p->username);
+            n->room_id = room->id;
+            n->correct = 0;
+            n->total = total;
+        }
+    }
+    if(!all_submitted(room)) return 0;
+
+    int status = db_update_room_state(room->id, "finished");
+    if(status != ST_OK){
+        snprintf(detail, sizeof(detail), "reason=%s result=%d", reason, status);
+        log_event("FINISH_ROOM", room->id, NULL, detail);
+        return 0;
+    }
+    room->state = ROOM_FINISHED;
+    snprintf(detail, sizeof(detail), "reason=%s submitted=%d/%d auto_graded=%d result=%d",
+             reason, submitted_before, room->member_count, auto_graded, ST_OK);
+    log_event("FINISH_ROOM", room->id, NULL, detail);
+    return 1;
+}
+
 int room_submit_exam(ClientSession *member, int room_id, const char *answers,
                      time_t now, int *out_correct, int *out_total,
                      int *out_room_id){
@@ -333,6 +398,9 @@ int room_submit_exam(ClientSession *member, int room_id, const char *answers,
             participant->correct = correct;
             participant->submit_time = now;
         }
+        /* Người cuối cùng vừa nộp -> kết thúc phòng ngay, không chờ timer */
+        if(all_submitted(room))
+            finish_room_locked(room, now, "all_submitted", NULL, 0, NULL);
     }
     pthread_mutex_unlock(&g_lock);
 
@@ -343,29 +411,8 @@ int room_submit_exam(ClientSession *member, int room_id, const char *answers,
     return ST_OK;
 }
 
-/* Mọi thành viên đã nộp bài? (gọi khi đang giữ g_lock) */
-static int all_submitted(const Room *room){
-    if(room->member_count == 0) return 0;
-    for(int i = 0; i < room->member_count; i++)
-        if(!room->members[i].submitted) return 0;
-    return 1;
-}
-
-/* Kết thúc một phòng (gọi khi đang giữ g_lock): chuyển FINISHED trong DB rồi
-   trong bộ nhớ. Từ đây VIEW_RESULT xem được bảng điểm. */
-static int finish_room_locked(Room *room, const char *reason){
-    int status = db_update_room_state(room->id, "finished");
-    if(status != ST_OK){
-        fprintf(stderr, "[TIMER] Could not finish room id=%d (status %d)\n",
-                room->id, status);
-        return 0;
-    }
-    room->state = ROOM_FINISHED;
-    printf("[TIMER] Room id=%d finished (%s)\n", room->id, reason);
-    return 1;
-}
-
-int room_tick(time_t now){
+int room_tick(time_t now, ExamNotice *notices, size_t cap, size_t *out_notice_count){
+    size_t count = 0;
     int finished = 0;
     pthread_mutex_lock(&g_lock);
     for(size_t i = 0; i < g_room_count; i++){
@@ -373,21 +420,13 @@ int room_tick(time_t now){
         if(room->state != ROOM_RUNNING) continue;
         /* Chờ hết khoảng ân hạn để bài nộp sát giờ vẫn được nhận */
         if(now > room->end_time + SUBMIT_GRACE_SEC)
-            finished += finish_room_locked(room, "time is up");
-        else if(all_submitted(room))
-            finished += finish_room_locked(room, "everyone submitted");
+            finished += finish_room_locked(room, now, "time_up", notices, cap, &count);
+        else if(all_submitted(room))       // Dự phòng; thường đã kết thúc ngay lúc nộp
+            finished += finish_room_locked(room, now, "all_submitted", notices, cap, &count);
     }
     pthread_mutex_unlock(&g_lock);
+    if(out_notice_count) *out_notice_count = count;
     return finished;
-}
-
-void *timer_thread(void *arg){
-    (void)arg;
-    for(;;){
-        sleep(1);                 // Không giữ g_lock trong lúc ngủ
-        room_tick(time(NULL));
-    }
-    return NULL;
 }
 
 void room_leave(ClientSession *member){

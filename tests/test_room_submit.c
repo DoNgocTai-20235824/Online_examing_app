@@ -123,8 +123,10 @@ int main(void){
     assert(db_result_count(room_id) == 2);
 
     /* Timer: chưa hết giờ, còn owner chưa nộp -> phòng vẫn RUNNING */
-    assert(room_tick(room.end_time) == 0);
-    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC) == 0);
+    ExamNotice notices[8];
+    size_t notice_count = 99;
+    assert(room_tick(room.end_time, notices, 8, &notice_count) == 0 && notice_count == 0);
+    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC, notices, 8, &notice_count) == 0);
     assert(room_get_snapshot(room_id, &room) == 1 && room.state == ROOM_RUNNING);
 
     /* Nộp trong khoảng ân hạn 2 giây vẫn được */
@@ -134,26 +136,75 @@ int main(void){
                             &correct, &total, &used_room) == ST_OK);
     assert(correct == 2);
 
-    /* Mọi người đã nộp -> timer kết thúc phòng ngay ở nhịp kế tiếp */
-    assert(room_tick(room.end_time - 30) == 1);
+    /* Owner là người cuối cùng nộp -> phòng kết thúc ngay, không chờ timer */
     assert(room_get_snapshot(room_id, &room) == 1 && room.state == ROOM_FINISHED);
-    assert(room_tick(room.end_time + 100) == 0);       // Phòng FINISHED không bị quét lại
+    assert(room.members[0].submitted && room.members[1].submitted && room.members[2].submitted);
+    assert(room_tick(room.end_time + 100, notices, 8, &notice_count) == 0);   // Không quét lại
+    assert(notice_count == 0);
+    assert(db_result_count(room_id) == 3);
 
     /* Phòng FINISHED -> 208 */
     assert(room_submit_exam(alice, room_id, "ABC", now, &correct, &total, &used_room)
            == ST_SUBMIT_REJECTED);
 
-    /* Phòng 2: nộp trễ quá end_time + 2 giây -> 208; timer kết thúc phòng khi hết giờ */
+    /* Phòng 2: hết giờ. carol nộp rồi; dave còn kết nối nhưng chưa nộp;
+       erin mất kết nối giữa giờ (fd = -1) và chưa nộp */
+    ClientSession dave, erin;
+    int dave_id = db_create_user("dave", "password");
+    int erin_id = db_create_user("erin", "password");
+    assert(dave_id > 0 && erin_id > 0);
+    init_session(&dave, "dave", dave_id, 20);
+    init_session(&erin, "erin", erin_id, 21);
+
     int room2;
     assert(room_create(carol, "Late room", 2, 30, &room2) == ST_OK);
+    assert(room_join(&dave, room2) == ST_OK);
+    assert(room_join(&erin, room2) == ST_OK);
     assert(start(carol, room2, &room) == ST_OK);
+    room_leave(&erin);
+
     make_answers(&room, 1, answers);
-    assert(room_submit_exam(carol, -1, answers, room.end_time + SUBMIT_GRACE_SEC + 1,
+    assert(room_submit_exam(carol, -1, answers, room.end_time - 5,
+                            &correct, &total, &used_room) == ST_OK);
+    assert(correct == 2);
+    /* Nộp trễ quá end_time + 2 giây -> 208 */
+    assert(room_submit_exam(&dave, -1, answers, room.end_time + SUBMIT_GRACE_SEC + 1,
                             &correct, &total, &used_room) == ST_SUBMIT_REJECTED);
-    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC) == 0);
-    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC + 1) == 1);
+
+    /* Trong khoảng ân hạn timer chưa kết thúc phòng */
+    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC, notices, 8, &notice_count) == 0);
+    assert(notice_count == 0);
+
+    /* Hết ân hạn -> finish_room: dave và erin 0 điểm trong DB; chỉ dave (còn kết nối)
+       cần nhận OP_EXAM_RESULT; phòng FINISHED */
+    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC + 1, notices, 8, &notice_count) == 1);
+    assert(notice_count == 1);
+    assert(strcmp(notices[0].username, "dave") == 0);
+    assert(notices[0].room_id == room2 && notices[0].correct == 0 && notices[0].total == 2);
     assert(room_get_snapshot(room2, &room) == 1 && room.state == ROOM_FINISHED);
-    assert(db_result_count(room2) == 0);
+    assert(db_result_count(room2) == 3);
+
+    char rows[512];
+    size_t rows_len = 0;
+    assert(db_get_room_results(room2, rows, sizeof(rows), &rows_len) == 3);
+    assert(strncmp(rows, "carol|2|2|", 10) == 0);
+    assert(strstr(rows, "dave|0|2|") && strstr(rows, "erin|0|2|"));
+
+    /* Mảng thông báo nhỏ hơn số người: không tràn, phòng vẫn kết thúc */
+    ClientSession frank, gina;
+    int frank_id = db_create_user("frank", "password");
+    int gina_id = db_create_user("gina", "password");
+    assert(frank_id > 0 && gina_id > 0);
+    init_session(&frank, "frank", frank_id, 30);
+    init_session(&gina, "gina", gina_id, 31);
+    int room3;
+    assert(room_create(&frank, "Small notices", 1, 30, &room3) == ST_OK);
+    assert(room_join(&gina, room3) == ST_OK);
+    assert(start(&frank, room3, &room) == ST_OK);
+    assert(room_tick(room.end_time + SUBMIT_GRACE_SEC + 1, notices, 1, &notice_count) == 1);
+    assert(notice_count == 1);
+    assert(room_get_snapshot(room3, &room) == 1 && room.state == ROOM_FINISHED);
+    assert(db_result_count(room3) == 2);
 
     db_disconnect();
     printf("test_room_submit: OK\n");
