@@ -62,7 +62,7 @@ int main(void){
     for(int i = 0; i < 5; i++){
         int id = db_create_user(names[i], "password");
         assert(id > 0);
-        init_session(&s[i], names[i], id, 10 + i);
+        init_session(&s[i], names[i], id, -1);
     }
     ClientSession *owner = &s[0], *alice = &s[1], *bob = &s[2],
                   *outsider = &s[3], *carol = &s[4];
@@ -153,7 +153,12 @@ int main(void){
     assert(room_tick(room.end_time + SUBMIT_GRACE_SEC) == 0);
     assert(room_tick(room.end_time + SUBMIT_GRACE_SEC + 1) == 1);
     assert(room_get_snapshot(room2, &room) == 1 && room.state == ROOM_FINISHED);
-    assert(db_result_count(room2) == 0);
+    assert(db_result_count(room2) == 1);
+    char rows[256];
+    size_t rows_len = 0;
+    assert(db_get_room_results(room2, rows, sizeof(rows), &rows_len) == 1);
+    assert(rows_len == strlen(rows));
+    assert(strncmp(rows, "carol|0|2|", 10) == 0);
 
     db_disconnect();
     printf("test_room_submit: OK\n");

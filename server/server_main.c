@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -120,8 +121,9 @@ static void* client_handler(void* arg){
     }
 
     room_leave(session);
-    close(session->sockfd);
+    int sockfd = session->sockfd;
     session_free(session);
+    close(sockfd);
     printf("[SERVER Thread %lu] Hoan tat va giai phong dung luong.\n",
            (unsigned long)pthread_self());
     return NULL;
@@ -328,15 +330,9 @@ static void handle_start_exam(ClientSession *session, const char *payload){
             return;
         }
         for(int i = 0; i < room.member_count; i++){
-            ClientSession *member =
-                session_find_by_username(room.members[i].username);
-            if(!member){
-                fprintf(stderr, "[EXAM] Could not push questions to offline member %s in room id=%d\n",
-                        room.members[i].username, room.id);
-                continue;
-            }
-            if(reply(member, OP_EXAM_QUESTION, question_payload,
-                     (uint32_t)question_payload_len) < 0){
+            if(session_reply_by_username(room.members[i].username,
+                                         OP_EXAM_QUESTION, question_payload,
+                                         (uint32_t)question_payload_len) < 0){
                 fprintf(stderr, "[EXAM] Failed to push questions to %s in room id=%d\n",
                         room.members[i].username, room.id);
             }
@@ -510,6 +506,8 @@ static int setup_server_socket(int port){
 }
 
 int main(int argc, char *argv[]){
+    signal(SIGPIPE, SIG_IGN);
+
     int port = DEFAULT_PORT;
     if(argc > 2 || (argc == 2 && !parse_server_port(argv[1], &port))){
         fprintf(stderr, "Usage: %s [port]\n", argv[0]);

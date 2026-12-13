@@ -26,7 +26,7 @@
 #define TOTAL_CLIENT_COUNT (CLIENT_COUNT + DISCONNECT_CLIENT_COUNT)
 #define PASSWORD "examtest"
 #define SERVER_WAIT_SECONDS 10
-#define MESSAGE_TIMEOUT_SECONDS 20
+#define MESSAGE_TIMEOUT_SECONDS 45
 
 typedef struct {
     int id;
@@ -129,7 +129,7 @@ static int register_and_login(ClientTask *task, int sockfd){
 static int create_room(int sockfd, int *room_id, char *error, size_t error_cap){
     char response[MAX_PAYLOAD_SIZE + 1] = {0};
     if(request_response(sockfd, OP_CREATE_ROOM,
-                        "Multi client exam test|3|60", OP_CREATE_ROOM,
+                        "Multi client exam test|3|30", OP_CREATE_ROOM,
                         response, sizeof(response)) != 0 || !response_is_ok(response)){
         snprintf(error, error_cap, "create room failed: %.180s", response);
         return -1;
@@ -158,7 +158,7 @@ static int receive_exam(ClientTask *task, int sockfd){
         snprintf(task->error, sizeof(task->error), "did not receive exam questions");
         return -1;
     }
-    if(strncmp(task->question_payload, "100|3|60\n", 9) != 0){
+    if(strncmp(task->question_payload, "100|3|30\n", 9) != 0){
         snprintf(task->error, sizeof(task->error), "unexpected exam payload header: %.180s",
                  task->question_payload);
         return -1;
@@ -177,6 +177,55 @@ static int submit_exam(ClientTask *task, int sockfd, int room_id){
        total != 3 || correct < 0 || correct > total){
         snprintf(task->error, sizeof(task->error), "exam submission failed: %.180s",
                  response);
+        return -1;
+    }
+    return 0;
+}
+
+static int receive_exam_result(ClientTask *task, int sockfd){
+    uint16_t opcode;
+    char payload[MAX_PAYLOAD_SIZE + 1];
+    if(receive_message(sockfd, &opcode, payload, sizeof(payload), NULL) != 0 ||
+       opcode != OP_EXAM_RESULT){
+        snprintf(task->error, sizeof(task->error), "did not receive exam result");
+        return -1;
+    }
+
+    int status, correct, total;
+    if(sscanf(payload, "%d|%d|%d", &status, &correct, &total) != 3 ||
+       status != 100 || total != 3 || correct < 0 || correct > total){
+        snprintf(task->error, sizeof(task->error), "invalid exam result: %.180s",
+                 payload);
+        return -1;
+    }
+    return 0;
+}
+
+static int verify_room_results(int sockfd, int room_id, char *error,
+                               size_t error_cap){
+    char request[32];
+    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    snprintf(request, sizeof(request), "%d", room_id);
+    if(request_response(sockfd, OP_VIEW_RESULT, request, OP_VIEW_RESULT,
+                        response, sizeof(response)) != 0 ||
+       strncmp(response, "100|21\n", 7) != 0){
+        snprintf(error, error_cap, "room results incomplete: %.180s", response);
+        return -1;
+    }
+
+    int lines = 0;
+    for(const char *p = response; *p; p++)
+        if(*p == '\n') lines++;
+    char disconnected_username[32];
+    char disconnected_result[64];
+    snprintf(disconnected_username, sizeof(disconnected_username),
+             "exam_%ld_%d", (long)getpid(), TOTAL_CLIENT_COUNT - 1);
+    snprintf(disconnected_result, sizeof(disconnected_result),
+             "\n%s|0|3|", disconnected_username);
+    if(lines != 22 || !strstr(response, disconnected_result)){
+        snprintf(error, error_cap,
+                 "expected 21 results including zero-score %s",
+                 disconnected_username);
         return -1;
     }
     return 0;
@@ -277,7 +326,19 @@ static void *client_thread(void *argument){
         return NULL;
     }
 
+    if(receive_exam_result(task, sockfd) != 0){
+        set_error(task, task->error);
+        close(sockfd);
+        return NULL;
+    }
+
     char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    if(task->is_owner &&
+       verify_room_results(sockfd, room_id, task->error, sizeof(task->error)) != 0){
+        set_error(task, task->error);
+        close(sockfd);
+        return NULL;
+    }
     if(request_response(sockfd, OP_LOGOUT, "", OP_LOGOUT,
                         response, sizeof(response)) != 0 || !response_is_ok(response)){
         snprintf(task->error, sizeof(task->error), "logout failed: %.180s", response);

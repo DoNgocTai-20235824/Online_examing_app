@@ -33,6 +33,7 @@ typedef struct{
     int current_room_id;        // ID phòng thi hiện tại (-1 nếu chưa vào phòng)
     int is_authencated;         // Trạng thái xác thực (0: chưa, 1: rồi)
     pthread_mutex_t send_lock;  // Mutex bảo vệ việc gửi dữ liệu ra socket
+    unsigned int send_refs;     // Lượt gửi đang giữ session khỏi bị giải phóng
     pthread_t handler_tid;      // Thread phục vụ phiên này (dùng cho log)
     int last_status;            // Mã kết quả của phản hồi gần nhất do handler_tid gửi
                                 // (-1 nếu request hiện tại chưa có phản hồi) — dùng cho log
@@ -57,6 +58,13 @@ void session_destroy(ClientSession* session);
  */
 ssize_t reply(ClientSession* session, uint16_t opcode, const void* payload, uint32_t payload_len);
 
+/**
+ * Gửi tới phiên đăng nhập bằng username mà không để session bị giải phóng
+ * trong lúc send. Trả -1 nếu phiên không còn trực tuyến hoặc gửi lỗi.
+ */
+ssize_t session_reply_by_username(const char *username, uint16_t opcode,
+                                  const void *payload, uint32_t payload_len);
+
 /* ------------------------------------------------------------------
  * Bảng phiên dùng chung giữa các thread (bảo vệ bằng session_table_lock)
  * ------------------------------------------------------------------ */
@@ -72,12 +80,6 @@ ClientSession* session_alloc(int sockfd);
  * Gỡ phiên khỏi bảng rồi giải phóng bộ nhớ (không đóng socket).
  */
 void session_free(ClientSession* session);
-
-/**
- * Tìm phiên ĐÃ ĐĂNG NHẬP đang dùng username này.
- * @return con trỏ phiên, hoặc NULL nếu không có ai đăng nhập bằng tên đó.
- */
-ClientSession* session_find_by_username(const char* username);
 
 /**
  * Đánh dấu phiên đã đăng nhập bằng username này — kiểm tra trùng và gán

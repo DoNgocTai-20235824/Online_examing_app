@@ -351,9 +351,26 @@ static int all_submitted(const Room *room){
     return 1;
 }
 
-/* Kết thúc một phòng (gọi khi đang giữ g_lock): chuyển FINISHED trong DB rồi
-   trong bộ nhớ. Từ đây VIEW_RESULT xem được bảng điểm. */
+/* Kết thúc phòng (gọi khi đang giữ g_lock): lưu 0 điểm cho người chưa nộp,
+   sau đó chuyển FINISHED trong DB và bộ nhớ để VIEW_RESULT đọc bảng điểm. */
 static int finish_room_locked(Room *room, const char *reason){
+    for(int i = 0; i < room->member_count; i++){
+        Participant *member = &room->members[i];
+        if(member->submitted) continue;
+
+        int status = db_save_result(room->id, member->username, 0,
+                                    room->num_questions, 0);
+        if(status != ST_OK && status != ST_SUBMIT_REJECTED){
+            fprintf(stderr,
+                    "[TIMER] Could not save zero-score result for %s in room id=%d (status %d)\n",
+                    member->username, room->id, status);
+            return 0;
+        }
+        member->submitted = 1;
+        member->correct = 0;
+        member->submit_time = time(NULL);
+    }
+
     int status = db_update_room_state(room->id, "finished");
     if(status != ST_OK){
         fprintf(stderr, "[TIMER] Could not finish room id=%d (status %d)\n",
@@ -368,16 +385,55 @@ static int finish_room_locked(Room *room, const char *reason){
 int room_tick(time_t now){
     int finished = 0;
     pthread_mutex_lock(&g_lock);
-    for(size_t i = 0; i < g_room_count; i++){
-        Room *room = &g_rooms[i];
-        if(room->state != ROOM_RUNNING) continue;
-        /* Chờ hết khoảng ân hạn để bài nộp sát giờ vẫn được nhận */
-        if(now > room->end_time + SUBMIT_GRACE_SEC)
-            finished += finish_room_locked(room, "time is up");
-        else if(all_submitted(room))
-            finished += finish_room_locked(room, "everyone submitted");
-    }
+    size_t room_count = g_room_count;
     pthread_mutex_unlock(&g_lock);
+
+    for(size_t i = 0; i < room_count; i++){
+        struct {
+            char username[ROOM_USERNAME_MAX + 1];
+            int correct;
+            int total;
+        } notices[MAX_ROOM_MEMBERS];
+        int notice_count = 0;
+
+        pthread_mutex_lock(&g_lock);
+        Room *room = &g_rooms[i];
+        if(room->state == ROOM_RUNNING &&
+           ((now > room->end_time + SUBMIT_GRACE_SEC) || all_submitted(room))){
+            const char *reason = now > room->end_time + SUBMIT_GRACE_SEC
+                               ? "time is up" : "everyone submitted";
+            if(finish_room_locked(room, reason)){
+                finished++;
+                for(int member = 0; member < room->member_count; member++){
+                    if(room->members[member].fd < 0) continue;
+                    snprintf(notices[notice_count].username,
+                             sizeof(notices[notice_count].username), "%s",
+                             room->members[member].username);
+                    notices[notice_count].correct = room->members[member].correct;
+                    notices[notice_count].total = room->num_questions;
+                    notice_count++;
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+
+        for(int notice = 0; notice < notice_count; notice++){
+            char payload[64];
+            int payload_len = snprintf(payload, sizeof(payload), "%d|%d|%d",
+                                       ST_OK, notices[notice].correct,
+                                       notices[notice].total);
+            if(payload_len < 0 || (size_t)payload_len >= sizeof(payload)){
+                fprintf(stderr, "[TIMER] Could not format result for %s\n",
+                        notices[notice].username);
+                continue;
+            }
+            if(session_reply_by_username(notices[notice].username, OP_EXAM_RESULT,
+                                         payload, (uint32_t)payload_len) < 0){
+                fprintf(stderr, "[TIMER] Could not push result to %s\n",
+                        notices[notice].username);
+            }
+        }
+    }
     return finished;
 }
 

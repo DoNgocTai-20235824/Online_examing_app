@@ -10,9 +10,11 @@ make test-multi-client-exam
 
 Test khởi chạy server cô lập trên một cổng tạm, tạo 20 client đồng thời cùng
 đăng ký, tham gia một phòng, nhận cùng đề, nộp bài và đăng xuất. Một client
-phụ ngắt kết nối giữa kỳ thi; test xác nhận server vẫn sống và kiểm tra log có
-đủ 20 request nộp bài cùng 20 request đăng xuất. Cơ sở dữ liệu và log test
-được tạo trong thư mục tạm.
+phụ ngắt kết nối giữa kỳ thi; sau khi hết giờ, test xác nhận server vẫn sống,
+cả 20 client trực tuyến nhận kết quả và bảng điểm có đủ 21 thành viên (client
+đã ngắt kết nối nhận 0 điểm). Test cũng kiểm tra log có đủ 20 request nộp bài
+cùng 20 request đăng xuất. Cơ sở dữ liệu và log test được tạo trong thư mục
+tạm.
 
 Mỗi client nộp bài dạng `room_id|A,B,C`; test kiểm tra server trả đúng định
 dạng `100|so_cau_dung|3`. Server chấm bằng `grade()` và lưu kết quả vào DB;
