@@ -23,6 +23,7 @@ ClientSession* session_create(int sockfd){
     session->is_authencated = 0;
     session->handler_tid = pthread_self();
     session->last_status = -1;
+    session->log_room_id = -1;
     memset(&session->practice, 0, sizeof(session->practice));
 
     // 1. Khởi tạo Mutex cho khóa gửi (send_lock)

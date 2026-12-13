@@ -36,6 +36,8 @@ typedef struct{
     pthread_t handler_tid;      // Thread phục vụ phiên này (dùng cho log)
     int last_status;            // Mã kết quả của phản hồi gần nhất do handler_tid gửi
                                 // (-1 nếu request hiện tại chưa có phản hồi) — dùng cho log
+    int log_room_id;            // Phòng mà request hiện tại thao tác (tạo / vào / bắt đầu /
+                                // xem kết quả); -1 nếu không liên quan phòng — dùng cho log
     PracticeState practice;     // Lượt luyện tập hiện tại (xem practice.h)
 } ClientSession;
 

@@ -273,3 +273,99 @@ done:
     db_unlock();
     return result;
 }
+
+int db_save_result(int room_id, const char *username, int correct, int total,
+                   long submit_time){
+    if(room_id <= 0 || !username || username[0] == '\0' ||
+       total <= 0 || correct < 0 || correct > total)
+        return ST_BAD_REQUEST;
+
+    db_lock();
+    sqlite3 *db = db_handle();
+    if(!db){
+        db_unlock();
+        return ST_UNKNOWN_ERROR;
+    }
+
+    /* Lấy user_id ngay trong câu INSERT; không có user thì không chèn dòng nào.
+       submitted_at lưu theo UTC giống mặc định CURRENT_TIMESTAMP của bảng. */
+    const char *sql =
+        "INSERT INTO results (user_id, room_id, score, total, submitted_at) "
+        "SELECT id, ?1, ?2, ?3, "
+        "CASE WHEN ?4 > 0 THEN datetime(?4, 'unixepoch') ELSE CURRENT_TIMESTAMP END "
+        "FROM users WHERE username = ?5;";
+    sqlite3_stmt *st = NULL;
+    int result = ST_UNKNOWN_ERROR;
+    if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK &&
+       sqlite3_bind_int(st, 1, room_id) == SQLITE_OK &&
+       sqlite3_bind_int(st, 2, correct) == SQLITE_OK &&
+       sqlite3_bind_int(st, 3, total) == SQLITE_OK &&
+       sqlite3_bind_int64(st, 4, (sqlite3_int64)submit_time) == SQLITE_OK &&
+       sqlite3_bind_text(st, 5, username, -1, SQLITE_TRANSIENT) == SQLITE_OK){
+        int rc = sqlite3_step(st);
+        if(rc == SQLITE_DONE)
+            result = sqlite3_changes(db) == 1 ? ST_OK : ST_BAD_REQUEST;
+        else if(sqlite3_extended_errcode(db) == SQLITE_CONSTRAINT_UNIQUE)
+            result = ST_SUBMIT_REJECTED;
+        else if((sqlite3_extended_errcode(db) & 0xff) == SQLITE_CONSTRAINT)
+            result = ST_BAD_REQUEST;    /* vd room_id không có trong bảng rooms */
+    }
+
+    sqlite3_finalize(st);
+    db_unlock();
+    return result;
+}
+
+int db_get_room_results(int room_id, char *out, size_t cap, size_t *out_len){
+    if(room_id <= 0 || !out || cap == 0 || !out_len) return -1;
+    out[0] = '\0';
+    *out_len = 0;
+
+    db_lock();
+    sqlite3 *db = db_handle();
+    if(!db){
+        db_unlock();
+        return -1;
+    }
+
+    const char *sql =
+        "SELECT u.username, r.score, r.total, "
+        "datetime(r.submitted_at, 'localtime') "
+        "FROM results r JOIN users u ON u.id = r.user_id "
+        "WHERE r.room_id = ? "
+        "ORDER BY r.score DESC, r.submitted_at ASC, u.username ASC;";
+    sqlite3_stmt *st = NULL;
+    if(sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK ||
+       sqlite3_bind_int(st, 1, room_id) != SQLITE_OK){
+        sqlite3_finalize(st);
+        db_unlock();
+        return -1;
+    }
+
+    size_t len = 0;
+    int written = 0, rc;
+    while((rc = sqlite3_step(st)) == SQLITE_ROW){
+        char username[MAX_USERNAME_LEN], submitted[32];
+        copy_col(st, 0, username, sizeof(username));
+        copy_col(st, 3, submitted, sizeof(submitted));
+        int n = snprintf(out + len, cap - len, "%s|%d|%d|%s\n", username,
+                         sqlite3_column_int(st, 1), sqlite3_column_int(st, 2),
+                         submitted);
+        if(n < 0 || (size_t)n >= cap - len){
+            out[len] = '\0';            /* Bỏ dòng bị cắt dở */
+            rc = SQLITE_DONE;
+            break;
+        }
+        len += (size_t)n;
+        written++;
+    }
+    sqlite3_finalize(st);
+    db_unlock();
+
+    if(rc != SQLITE_DONE){
+        out[0] = '\0';
+        return -1;
+    }
+    *out_len = len;
+    return written;
+}

@@ -54,4 +54,8 @@ CREATE TABLE IF NOT EXISTS results (
     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Mỗi người chỉ có một kết quả trong một phòng: chặn lưu trùng ngay từ DB.
+-- Bài luyện tập (room_id = NULL) không bị ràng buộc vì SQLite coi các NULL là khác nhau.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_results_room_user ON results (room_id, user_id);
+
 -- Dữ liệu câu hỏi nằm ở database/seed.sql (server chạy file đó sau schema.sql)
