@@ -346,9 +346,94 @@ static void handle_start_exam(ClientSession *session, const char *payload){
     }
 }
 
+/*
+ * Chuẩn hóa bài làm về dạng của grade() (mỗi câu một ký tự):
+ *   "AB-DC"       -> "AB-DC"
+ *   "A,B,,D,C"    -> "AB-DC"   (ô trống giữa hai dấu phẩy = bỏ trống)
+ * @return 1 nếu được, 0 nếu một ô có hơn 1 ký tự hoặc quá dài.
+ */
+static int normalize_answers(const char *text, char *out, size_t cap){
+    size_t len = 0;
+    if(!strchr(text, ',')){
+        len = strlen(text);
+        if(len >= cap) return 0;
+        memcpy(out, text, len + 1);
+        return 1;
+    }
+    const char *item = text;
+    for(;;){
+        const char *comma = strchr(item, ',');
+        size_t item_len = comma ? (size_t)(comma - item) : strlen(item);
+        if(item_len > 1 || len + 1 >= cap) return 0;
+        out[len++] = item_len == 1 ? item[0] : '-';
+        if(!comma) break;
+        item = comma + 1;
+    }
+    out[len] = '\0';
+    return 1;
+}
+
+/**
+ * Xử lý OP_SUBMIT_EXAM (Opcode 7), payload: "[room_id|]bai_lam" với bài làm
+ * dạng "AB-DC" hoặc "A,B,-,D,C". Phản hồi: "100|dung|tong"; 205 nếu không phải
+ * thành viên; 208 nếu phòng không RUNNING, quá end_time + 2 giây hoặc đã nộp rồi.
+ */
 static void handle_submit_exam(ClientSession *session, const char *payload){
-    printf("[EXAM] Handling SUBMIT EXAM: %s\n", payload);
-    reply(session, OP_SUBMIT_EXAM, "SCORE: 8/10", 11);
+    char input[MAX_PAYLOAD_SIZE + 1];
+    snprintf(input, sizeof(input), "%s", payload ? payload : "");
+
+    int room_id = -1;
+    char *answers_text = input;
+    char *sep = strchr(input, '|');
+    if(sep){
+        *sep = '\0';
+        if(!parse_decimal_field(input, &room_id) || room_id <= 0){
+            reply(session, OP_SUBMIT_EXAM, "200|Expected [room_id|]answers",
+                  sizeof("200|Expected [room_id|]answers") - 1);
+            return;
+        }
+        answers_text = sep + 1;
+        session->log_room_id = room_id;
+    }
+
+    char answers[MAX_ROOM_QUESTIONS + 1];
+    if(!normalize_answers(answers_text, answers, sizeof(answers))){
+        reply(session, OP_SUBMIT_EXAM, "200|Answers must be A-D or - for each question",
+              sizeof("200|Answers must be A-D or - for each question") - 1);
+        return;
+    }
+
+    int correct = 0, total = 0, used_room_id = room_id;
+    int status = room_submit_exam(session, room_id, answers, time(NULL),
+                                  &correct, &total, &used_room_id);
+    if(used_room_id > 0) session->log_room_id = used_room_id;
+
+    char response[96];
+    int response_len;
+    if(status == ST_OK){
+        response_len = snprintf(response, sizeof(response), "%d|%d|%d",
+                                ST_OK, correct, total);
+    } else {
+        const char *message;
+        switch(status){
+            case ST_NOT_LOGGED_IN:   message = "Not logged in"; break;
+            case ST_ROOM_NOT_FOUND:  message = "Room not found"; break;
+            case ST_NO_PERMISSION:   message = "You are not a member of this room"; break;
+            case ST_SUBMIT_REJECTED: message = "Exam is not running, time is up or already submitted"; break;
+            case ST_BAD_REQUEST:     message = "Wrong number of answers or invalid answer"; break;
+            default:                 message = "Could not save result"; break;
+        }
+        response_len = snprintf(response, sizeof(response), "%d|%s", status, message);
+    }
+    if(response_len < 0 || (size_t)response_len >= sizeof(response)){
+        reply(session, OP_ERROR, "999|Response formatting failed",
+              sizeof("999|Response formatting failed") - 1);
+        return;
+    }
+    reply(session, OP_SUBMIT_EXAM, response, (uint32_t)response_len);
+    if(status == ST_OK)
+        printf("[EXAM] %s submitted room id=%d: %d/%d\n",
+               session->username, used_room_id, correct, total);
 }
 
 /**
@@ -442,6 +527,17 @@ int main(int argc, char *argv[]){
         printf("[SERVER] Ghi log vao %s\n", LOG_DEFAULT_PATH);
 
     int listenfd = setup_server_socket(port);
+
+    // Luồng timer: mỗi giây quét các phòng RUNNING để kết thúc phòng hết giờ
+    pthread_t timer_tid;
+    int timer_rc = pthread_create(&timer_tid, NULL, timer_thread, NULL);
+    if(timer_rc != 0){
+        fprintf(stderr, "[SERVER] Khong tao duoc luong timer: %s\n", strerror(timer_rc));
+        close(listenfd);
+        return EXIT_FAILURE;
+    }
+    pthread_detach(timer_tid);
+
     for(;;){
         struct sockaddr_in cliaddr;
         socklen_t clilen = sizeof(cliaddr);

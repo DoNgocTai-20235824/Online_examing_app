@@ -14,6 +14,7 @@ phụ ngắt kết nối giữa kỳ thi; test xác nhận server vẫn sống v
 đủ 20 request nộp bài cùng 20 request đăng xuất. Cơ sở dữ liệu và log test
 được tạo trong thư mục tạm.
 
-Lưu ý: handler `OP_SUBMIT_EXAM` hiện trả điểm giả `SCORE: 8/10`; test này kiểm
-tra đường truyền và phản hồi hiện có, không kiểm tra chấm điểm hay lưu bảng
-điểm thật.
+Mỗi client nộp bài dạng `room_id|A,B,C`; test kiểm tra server trả đúng định
+dạng `100|so_cau_dung|3`. Server chấm bằng `grade()` và lưu kết quả vào DB;
+nộp lần hai, nộp khi phòng không RUNNING hoặc quá `end_time + 2` giây bị từ chối
+với mã 208.

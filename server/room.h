@@ -10,6 +10,7 @@
 #define MAX_ROOM_QUESTIONS 50
 #define MAX_ROOM_MEMBERS 100
 #define ROOM_NAME_MAX 63
+#define SUBMIT_GRACE_SEC 2   // Cho nộp trễ tối đa 2 giây sau end_time (trễ mạng)
 #define ROOM_USERNAME_MAX 63
 
 // Trạng thái phòng thi
@@ -39,6 +40,7 @@ typedef struct {
     time_t start_time;
     time_t end_time;
     int qids[MAX_ROOM_QUESTIONS];
+    char answers[MAX_ROOM_QUESTIONS]; // Đáp án đúng 'A'..'D' theo thứ tự qids — KHÔNG gửi cho client
     Participant members[MAX_ROOM_MEMBERS];
     int member_count;
 } Room;
@@ -53,6 +55,36 @@ int room_join(ClientSession *member, int room_id);
 int room_start_exam(ClientSession *owner, char *out_payload,
                     size_t payload_capacity, size_t *out_payload_len,
                     int *out_question_count);
+
+/**
+ * Nộp bài thi trong phòng (OP_SUBMIT_EXAM). Kiểm tra, chấm và lưu DB trong
+ * cùng một lần giữ g_lock, nên hai lần nộp đồng thời chỉ một lần được tính.
+ * @param room_id  Phòng client ghi trong payload; <= 0 thì lấy phòng của phiên
+ *                 (hoặc phòng RUNNING có tên người này, khi họ kết nối lại).
+ * @param answers  Bài làm dạng grade(): mỗi câu một ký tự A-D hoặc '-'.
+ * @param now      Thời điểm nộp (truyền time(NULL); test truyền giờ giả).
+ * @return ST_OK (gán out_correct / out_total);
+ *         ST_ROOM_NOT_FOUND nếu room_id không tồn tại;
+ *         ST_NO_PERMISSION (205) nếu không phải thành viên phòng;
+ *         ST_SUBMIT_REJECTED (208) nếu phòng không RUNNING, đã quá
+ *         end_time + SUBMIT_GRACE_SEC, hoặc đã nộp rồi;
+ *         ST_BAD_REQUEST nếu bài làm sai định dạng / sai số câu (được nộp lại);
+ *         ST_UNKNOWN_ERROR nếu lỗi CSDL.
+ */
+int room_submit_exam(ClientSession *member, int room_id, const char *answers,
+                     time_t now, int *out_correct, int *out_total,
+                     int *out_room_id);
+
+/**
+ * Một nhịp của luồng timer: khóa g_lock, quét các phòng RUNNING; phòng đã quá
+ * end_time + SUBMIT_GRACE_SEC hoặc mọi thành viên đã nộp thì kết thúc
+ * (chuyển FINISHED cả trong bộ nhớ lẫn DB).
+ * @return Số phòng vừa kết thúc ở nhịp này.
+ */
+int room_tick(time_t now);
+
+/** Luồng timer: gọi room_tick() mỗi giây, chạy suốt đời server. */
+void *timer_thread(void *arg);
 
 void room_leave(ClientSession *member);
 
