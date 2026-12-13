@@ -7,6 +7,7 @@
 #include "client_net.h"
 #include "protocol.h"
 #include "status.h"
+#include "term.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -16,8 +17,12 @@
 #include <unistd.h>
 
 /* ------------------------------------------------------------------
- * Nhập liệu
+ * Nhập liệu — mọi chỗ đọc bàn phím đều qua fgets() có giới hạn bộ đệm
+ * (không dùng scanf("%s")), nên nhập dài bao nhiêu cũng không tràn bộ nhớ.
  * ------------------------------------------------------------------ */
+
+/* Số lần được nhập lại một ô số trước khi quay về menu */
+#define UI_MAX_ATTEMPTS 3
 
 int ui_read_line(char *buf, size_t cap){
     if(!fgets(buf, (int)cap, stdin)) return -2;
@@ -27,23 +32,88 @@ int ui_read_line(char *buf, size_t cap){
         if(len > 1 && buf[len - 2] == '\r') buf[len - 2] = '\0';
         return 0;
     }
+    /* Dòng cuối của input không có '\n' (vd file lệnh) -> vẫn hợp lệ */
+    if(feof(stdin)) return 0;
     /* Không thấy '\n' -> dòng dài hơn bộ đệm: bỏ phần còn lại của dòng */
     int c;
     while((c = getchar()) != '\n' && c != EOF) {}
     return -1;
 }
 
+/* Bỏ khoảng trắng đầu/cuối (sửa tại chỗ) */
+static char *trim_spaces(char *s){
+    while(*s == ' ' || *s == '\t') s++;
+    size_t len = strlen(s);
+    while(len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) s[--len] = '\0';
+    return s;
+}
+
+/* Chuỗi chỉ gồm chữ số (cho phép khoảng trắng đầu/cuối), giá trị trong [min, max].
+   Không nhận dấu +/-, "1abc", "1.5" hay số tràn int. */
+static int parse_positive_int(const char *text, int min, int max, int *out){
+    if(!text || !out) return 0;
+    char buf[32];
+    if(strlen(text) >= sizeof(buf)) return 0;
+    strcpy(buf, text);
+    char *s = trim_spaces(buf);
+    if(!s[0]) return 0;
+    for(const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if(*p < '0' || *p > '9') return 0;
+
+    errno = 0;
+    char *end;
+    long value = strtol(s, &end, 10);
+    if(errno == ERANGE || *end != '\0' || value < min || value > max)
+        return 0;
+    *out = (int)value;
+    return 1;
+}
+
 int ui_read_choice(void){
     char line[32];
     int rc = ui_read_line(line, sizeof(line));
     if(rc == -2) return -2;
-    if(rc == -1) return -1;
-    char *end;
-    long v = strtol(line, &end, 10);
-    if(end == line) return -1;
-    while(*end == ' ' || *end == '\t') end++;
-    if(*end != '\0') return -1;        /* "1abc" không hợp lệ */
-    return (int)v;
+    int value;
+    /* Chỉ nhận số không âm nhỏ: "-2" không bị hiểu nhầm là EOF, "99999999999" không tràn */
+    if(rc != 0 || !parse_positive_int(line, 0, 999, &value)) return -1;
+    return value;
+}
+
+/*
+ * Hỏi một số nguyên trong [min, max]. Nhập chữ, nhập quá dài hoặc ngoài khoảng
+ * thì báo lỗi cụ thể và cho nhập lại (tối đa UI_MAX_ATTEMPTS lần).
+ * default_value >= 0: nhấn Enter (để trống) thì lấy giá trị này.
+ * @return 0: OK; -1: nhập sai quá số lần; -2: EOF.
+ */
+static int prompt_int(const char *prompt, int min, int max, int default_value,
+                      int *out){
+    for(int attempt = 1; attempt <= UI_MAX_ATTEMPTS; attempt++){
+        char line[32];
+        printf("%s", prompt);
+        fflush(stdout);
+        int rc = ui_read_line(line, sizeof(line));
+        if(rc == -2) return -2;
+
+        char *s = rc == 0 ? trim_spaces(line) : line;
+        if(rc == 0 && s[0] == '\0' && default_value >= 0){
+            *out = default_value;
+            return 0;
+        }
+        if(rc == 0 && parse_positive_int(s, min, max, out)) return 0;
+
+        if(rc == -1)
+            term_error("Dữ liệu nhập quá dài (tối đa %zu ký tự).", sizeof(line) - 2);
+        else if(s[0] == '\0')
+            term_error("Không được để trống.");
+        else if(strspn(s, "0123456789") != strlen(s))
+            term_error("\"%s\" không phải số nguyên không âm.", s);
+        else
+            term_error("Giá trị phải nằm trong khoảng %d đến %d.", min, max);
+        if(attempt < UI_MAX_ATTEMPTS)
+            printf("Vui lòng nhập lại (còn %d lần).\n", UI_MAX_ATTEMPTS - attempt);
+    }
+    term_error("Nhập sai quá %d lần, quay về menu.", UI_MAX_ATTEMPTS);
+    return -1;
 }
 
 /* Nhập mật khẩu: tắt hiển thị ký tự trên terminal (giống lệnh sudo) */
@@ -84,17 +154,18 @@ static int valid_username(const char *u){
  * ------------------------------------------------------------------ */
 
 void ui_print_guest_menu(void){
-    printf("\n========== THI TRẮC NGHIỆM ONLINE ==========\n");
+    term_title("========== THI TRẮC NGHIỆM ONLINE ==========");
     printf("  1. Đăng ký\n");
     printf("  2. Đăng nhập\n");
     printf("  0. Thoát\n");
-    printf("============================================\n");
+    printf("%s============================================%s\n",
+           term_c(TERM_BOLD TERM_CYAN), term_c(TERM_RESET));
     printf("Lựa chọn: ");
     fflush(stdout);
 }
 
 void ui_print_user_menu(const char *username){
-    printf("\n========== Xin chào, %s ==========\n", username);
+    term_title("========== Xin chào, %s ==========", username);
     printf("  1. Luyện tập\n");
     printf("  2. Tạo phòng thi\n");
     printf("  3. Danh sách phòng\n");
@@ -103,7 +174,8 @@ void ui_print_user_menu(const char *username){
     printf("  6. Xem kết quả phòng\n");
     printf("  7. Đăng xuất\n");
     printf("  0. Thoát\n");
-    printf("============================================\n");
+    printf("%s============================================%s\n",
+           term_c(TERM_BOLD TERM_CYAN), term_c(TERM_RESET));
     printf("Lựa chọn: ");
     fflush(stdout);
 }
@@ -117,8 +189,11 @@ static const char *status_text(int code){
         case ST_WRONG_LOGIN:     return "Sai tên đăng nhập hoặc mật khẩu.";
         case ST_ALREADY_LOGGED:  return "Tài khoản đang đăng nhập ở nơi khác.";
         case ST_NOT_LOGGED_IN:   return "Bạn chưa đăng nhập.";
-        case ST_ROOM_BAD_STATE:  return "Bạn đang ở trong một phòng khác.";
+        case ST_NO_PERMISSION:   return "Bạn không có quyền thực hiện thao tác này.";
+        case ST_ROOM_NOT_FOUND:  return "Phòng không tồn tại.";
+        case ST_ROOM_BAD_STATE:  return "Phòng không ở trạng thái phù hợp, hoặc bạn đang ở phòng khác.";
         case ST_SUBMIT_REJECTED: return "Bài nộp bị từ chối (đã hết giờ hoặc đã nộp rồi).";
+        case ST_NOT_ENOUGH_QUESTIONS: return "Ngân hàng không đủ câu hỏi.";
         default:                 return "Lỗi không xác định từ server.";
     }
 }
@@ -127,8 +202,8 @@ static const char *status_text(int code){
 static void print_result(int code, const char *resp){
     const char *detail = strchr(resp, '|');
     detail = detail ? detail + 1 : resp;
-    printf("%s %s (%d: %s)\n", code == ST_OK ? "[OK]" : "[LỖI]",
-           status_text(code), code, detail);
+    if(code == ST_OK) term_ok("%s (%d: %s)", status_text(code), code, detail);
+    else              term_error("%s (%d: %s)", status_text(code), code, detail);
 }
 
 /* ------------------------------------------------------------------
@@ -138,24 +213,33 @@ static void print_result(int code, const char *resp){
 int ui_register_screen(int sockfd){
     char user[UI_USERNAME_MAX + 2], pass[UI_PASSWORD_MAX + 2], pass2[UI_PASSWORD_MAX + 2];
 
-    printf("\n----- ĐĂNG KÝ -----\n");
+    term_title("----- ĐĂNG KÝ -----");
     printf("Tên đăng nhập (3-31 ký tự: chữ, số, _ . -): ");
     fflush(stdout);
     int rc = ui_read_line(user, sizeof(user));
     if(rc == -2) return 0;
-    if(rc == -1 || !valid_username(user)){
-        printf("[LỖI] Tên đăng nhập không hợp lệ.\n");
+    if(rc == -1){
+        term_error("Tên đăng nhập quá dài (tối đa %d ký tự).", UI_USERNAME_MAX);
+        return 0;
+    }
+    if(!valid_username(user)){
+        term_error("Tên đăng nhập phải dài 3-%d ký tự, chỉ gồm chữ không dấu, số, _ . -",
+                   UI_USERNAME_MAX);
         return 0;
     }
 
     rc = read_password("Mật khẩu (1-64 ký tự): ", pass, sizeof(pass));
     if(rc == -2) return 0;
-    if(rc == -1 || pass[0] == '\0'){
-        printf("[LỖI] Mật khẩu phải dài 1-64 ký tự.\n");
+    if(rc == -1){
+        term_error("Mật khẩu quá dài (tối đa %d ký tự).", UI_PASSWORD_MAX);
+        return 0;
+    }
+    if(pass[0] == '\0'){
+        term_error("Mật khẩu không được để trống.");
         return 0;
     }
     if(read_password("Nhập lại mật khẩu: ", pass2, sizeof(pass2)) != 0 || strcmp(pass, pass2) != 0){
-        printf("[LỖI] Hai lần nhập mật khẩu không khớp.\n");
+        term_error("Hai lần nhập mật khẩu không khớp.");
         return 0;
     }
 
@@ -172,20 +256,28 @@ int ui_register_screen(int sockfd){
 int ui_login_screen(int sockfd, char *out_username){
     char user[UI_USERNAME_MAX + 2], pass[UI_PASSWORD_MAX + 2];
 
-    printf("\n----- ĐĂNG NHẬP -----\n");
+    term_title("----- ĐĂNG NHẬP -----");
     printf("Tên đăng nhập: ");
     fflush(stdout);
     int rc = ui_read_line(user, sizeof(user));
     if(rc == -2) return 0;
     size_t ulen = strlen(user);
-    if(rc == -1 || ulen == 0 || ulen > UI_USERNAME_MAX){
-        printf("[LỖI] Tên đăng nhập không hợp lệ.\n");
+    if(rc == -1 || ulen > UI_USERNAME_MAX){
+        term_error("Tên đăng nhập quá dài (tối đa %d ký tự).", UI_USERNAME_MAX);
+        return 0;
+    }
+    if(ulen == 0){
+        term_error("Tên đăng nhập không được để trống.");
         return 0;
     }
     rc = read_password("Mật khẩu: ", pass, sizeof(pass));
     if(rc == -2) return 0;
-    if(rc == -1 || pass[0] == '\0'){
-        printf("[LỖI] Mật khẩu không hợp lệ.\n");
+    if(rc == -1){
+        term_error("Mật khẩu quá dài (tối đa %d ký tự).", UI_PASSWORD_MAX);
+        return 0;
+    }
+    if(pass[0] == '\0'){
+        term_error("Mật khẩu không được để trống.");
         return 0;
     }
 
@@ -208,72 +300,45 @@ int ui_logout(int sockfd){
     return code == ST_OK;
 }
 
-static int parse_positive_int(const char *text, int min, int max, int *out){
-    if(!text || !text[0] || !out) return 0;
-    for(const unsigned char *p = (const unsigned char *)text; *p; p++)
-        if(*p < '0' || *p > '9') return 0;
-
-    errno = 0;
-    char *end;
-    long value = strtol(text, &end, 10);
-    if(errno == ERANGE || *end != '\0' || value < min || value > max)
-        return 0;
-    *out = (int)value;
-    return 1;
-}
-
 int ui_create_room(int sockfd){
     char name[UI_ROOM_NAME_MAX + 2];
-    char line[32];
     int num_questions, duration;
 
-    printf("\n----- TẠO PHÒNG THI -----\n");
-    printf("Tên phòng (1-%d ký tự): ", UI_ROOM_NAME_MAX);
+    term_title("----- TẠO PHÒNG THI -----");
+    printf("Tên phòng (1-%d byte, không chứa |): ", UI_ROOM_NAME_MAX);
     fflush(stdout);
     int rc = ui_read_line(name, sizeof(name));
     if(rc == -2) return 0;
-    if(rc != 0){
-        printf("[LỖI] Tên phòng quá dài.\n");
+    if(rc != 0 || strlen(name) > UI_ROOM_NAME_MAX){
+        term_error("Tên phòng quá dài (tối đa %d byte; chữ có dấu chiếm 2-3 byte).",
+                   UI_ROOM_NAME_MAX);
         return 0;
     }
 
     size_t name_len = strlen(name);
     if(name_len == 0){
-        printf("[LỖI] Tên phòng không được để trống.\n");
+        term_error("Tên phòng không được để trống.");
         return 0;
     }
     for(size_t i = 0; i < name_len; i++){
         unsigned char c = (unsigned char)name[i];
         if(name[i] == '|' || c < 32 || c == 127){
-            printf("[LỖI] Tên phòng chứa ký tự không hợp lệ.\n");
+            term_error("Tên phòng chứa ký tự không hợp lệ.");
             return 0;
         }
     }
 
-    printf("Số câu hỏi (1-50): ");
-    fflush(stdout);
-    rc = ui_read_line(line, sizeof(line));
-    if(rc == -2) return 0;
-    if(rc != 0 || !parse_positive_int(line, 1, 50, &num_questions)){
-        printf("[LỖI] Số câu hỏi phải là số nguyên từ 1 đến 50.\n");
+    if(prompt_int("Số câu hỏi (1-50): ", 1, 50, -1, &num_questions) != 0)
         return 0;
-    }
-
-    printf("Thời lượng (giây, 30-3600): ");
-    fflush(stdout);
-    rc = ui_read_line(line, sizeof(line));
-    if(rc == -2) return 0;
-    if(rc != 0 || !parse_positive_int(line, 30, 3600, &duration)){
-        printf("[LỖI] Thời lượng phải là số nguyên từ 30 đến 3600 giây.\n");
+    if(prompt_int("Thời lượng (giây, 30-3600): ", 30, 3600, -1, &duration) != 0)
         return 0;
-    }
 
-    char payload[UI_ROOM_NAME_MAX + sizeof(line) * 2 + 2];
+    char payload[UI_ROOM_NAME_MAX + 32];
     char resp[256];
     int payload_len = snprintf(payload, sizeof(payload), "%s|%d|%d",
                                name, num_questions, duration);
     if(payload_len < 0 || (size_t)payload_len >= sizeof(payload)){
-        fprintf(stderr, "[LỖI] Không thể tạo dữ liệu yêu cầu.\n");
+        term_error("Không thể tạo dữ liệu yêu cầu.");
         return 0;
     }
 
@@ -391,7 +456,7 @@ static int split_room_line(char *line, char *fields[5]){
 int ui_list_rooms(int sockfd){
     char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
     if(!resp){
-        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        term_error("Hết bộ nhớ.");
         return 0;
     }
 
@@ -401,7 +466,7 @@ int ui_list_rooms(int sockfd){
         return -1;
     }
 
-    printf("\n----- DANH SÁCH PHÒNG -----\n");
+    term_title("----- DANH SÁCH PHÒNG -----");
     if(code != ST_OK){
         print_result(code, resp);
         free(resp);
@@ -414,7 +479,7 @@ int ui_list_rooms(int sockfd){
     if(next) *next++ = '\0';
     int count = 0;
     if(sscanf(line, "%*d|%d", &count) != 1 || count < 0){
-        printf("[LỖI] Danh sách phòng nhận từ server không hợp lệ.\n");
+        term_error("Danh sách phòng nhận từ server không hợp lệ.");
         free(resp);
         return 0;
     }
@@ -456,11 +521,11 @@ static int exam_result_arrived(void *context){
 static int ui_waiting_for_exam_start(int sockfd){
     char *payload = malloc(MAX_PAYLOAD_SIZE + 1);
     if(!payload){
-        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        term_error("Hết bộ nhớ.");
         return 0;
     }
 
-    printf("\n========== ĐANG CHỜ BẮT ĐẦU THI ==========\n");
+    term_title("========== ĐANG CHỜ BẮT ĐẦU THI ==========");
     printf("Đang chờ chủ phòng bắt đầu. Vui lòng giữ kết nối...\n");
     fflush(stdout);
     int rc = client_wait_for_exam_start(sockfd, payload, MAX_PAYLOAD_SIZE + 1);
@@ -474,7 +539,8 @@ static int ui_waiting_for_exam_start(int sockfd){
     int count = exam_parse_questions(payload, questions, EXAM_MAX_QUESTIONS,
                                      &duration);
     if(count < 0){
-        fprintf(stderr, "\n[LỖI] Đề thi nhận từ server không hợp lệ.\n");
+        printf("\n");
+        term_error("Đề thi nhận từ server không hợp lệ.");
         free(payload);
         return 0;
     }
@@ -491,14 +557,15 @@ static int ui_waiting_for_exam_start(int sockfd){
         rc = client_take_exam_result(sockfd, result_payload,
                                      sizeof(result_payload));
         if(rc < 0){
-            fprintf(stderr, "\n[LỖI] Không thể đọc kết quả thi từ server.\n");
+            printf("\n");
+            term_error("Không thể đọc kết quả thi từ server.");
             return -1;
         }
         if(rc == 1){
             int status, score, total;
             if(sscanf(result_payload, "%d|%d|%d", &status, &score, &total) == 3 &&
                status == ST_OK){
-                printf("\n========== HẾT GIỜ: BẠN ĐÚNG %d/%d CÂU ==========\n",
+                term_title("========== HẾT GIỜ: BẠN ĐÚNG %d/%d CÂU ==========",
                        score, total);
             } else {
                 printf("\n========== KẾT QUẢ BÀI THI ==========\n%s\n",
@@ -513,7 +580,7 @@ static int ui_waiting_for_exam_start(int sockfd){
 
     char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
     if(!resp){
-        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        term_error("Hết bộ nhớ.");
         return 0;
     }
     rc = client_request(sockfd, OP_SUBMIT_EXAM, answers, resp,
@@ -531,7 +598,7 @@ static int ui_waiting_for_exam_start(int sockfd){
     int status, score, total;
     if(sscanf(resp, "%d|%d|%d", &status, &score, &total) == 3 &&
        status == ST_OK){
-        printf("\n========== KẾT QUẢ: BẠN ĐÚNG %d/%d CÂU ==========\n",
+        term_title("========== KẾT QUẢ: BẠN ĐÚNG %d/%d CÂU ==========",
                score, total);
     } else {
         printf("\nKết quả nộp bài: %s\n", resp);
@@ -544,16 +611,11 @@ int ui_join_room(int sockfd){
     int rc = ui_list_rooms(sockfd);
     if(rc < 0) return -1;
 
-    char line[32], resp[256];
+    char resp[256];
     int room_id;
-    printf("\nMã phòng muốn tham gia: ");
-    fflush(stdout);
-    rc = ui_read_line(line, sizeof(line));
-    if(rc == -2) return 0;
-    if(rc != 0 || !parse_positive_int(line, 1, INT_MAX, &room_id)){
-        printf("[LỖI] Mã phòng phải là số nguyên dương.\n");
+    printf("\n");
+    if(prompt_int("Mã phòng muốn tham gia: ", 1, INT_MAX, -1, &room_id) != 0)
         return 0;
-    }
 
     char room_id_text[32];
     snprintf(room_id_text, sizeof(room_id_text), "%d", room_id);
@@ -626,20 +688,14 @@ int ui_view_results(int sockfd){
     int rc = ui_list_rooms(sockfd);
     if(rc < 0) return -1;
 
-    char line[32];
     int room_id;
-    printf("\nMã phòng muốn xem kết quả: ");
-    fflush(stdout);
-    rc = ui_read_line(line, sizeof(line));
-    if(rc == -2) return 0;
-    if(rc != 0 || !parse_positive_int(line, 1, INT_MAX, &room_id)){
-        printf("[LỖI] Mã phòng phải là số nguyên dương.\n");
+    printf("\n");
+    if(prompt_int("Mã phòng muốn xem kết quả: ", 1, INT_MAX, -1, &room_id) != 0)
         return 0;
-    }
 
     char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
     if(!resp){
-        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        term_error("Hết bộ nhớ.");
         return 0;
     }
     char room_id_text[32];
@@ -651,12 +707,12 @@ int ui_view_results(int sockfd){
         return -1;
     }
 
-    printf("\n----- KẾT QUẢ PHÒNG %d -----\n", room_id);
+    term_title("----- KẾT QUẢ PHÒNG %d -----", room_id);
     if(code != ST_OK){
         if(code == ST_ROOM_NOT_FOUND)
-            printf("[LỖI] Phòng %d không tồn tại.\n", room_id);
+            term_error("Phòng %d không tồn tại.", room_id);
         else if(code == ST_ROOM_BAD_STATE)
-            printf("[LỖI] Phòng %d chưa kết thúc, chưa xem được kết quả.\n", room_id);
+            term_error("Phòng %d chưa kết thúc, chưa xem được kết quả.", room_id);
         else
             print_result(code, resp);
         free(resp);
@@ -668,7 +724,7 @@ int ui_view_results(int sockfd){
     if(next) *next++ = '\0';
     int count = 0;
     if(sscanf(resp, "%*d|%d", &count) != 1 || count < 0){
-        printf("[LỖI] Bảng kết quả nhận từ server không hợp lệ.\n");
+        term_error("Bảng kết quả nhận từ server không hợp lệ.");
         free(resp);
         return 0;
     }
@@ -720,29 +776,20 @@ int ui_view_results(int sockfd){
 #define PRACTICE_MAX_QUESTIONS 20   /* Khớp giới hạn phía server */
 
 int ui_practice_screen(int sockfd){
-    char line[32];
     int count = 10;
 
-    printf("\n----- LUYỆN TẬP -----\n");
-    printf("Số câu hỏi (1-%d, Enter = 10): ", PRACTICE_MAX_QUESTIONS);
-    fflush(stdout);
-    int rc = ui_read_line(line, sizeof(line));
-    if(rc == -2) return 0;
-    if(rc != 0 || (line[0] && !parse_positive_int(line, 1, PRACTICE_MAX_QUESTIONS, &count))){
-        printf("[LỖI] Số câu hỏi phải là số nguyên từ 1 đến %d.\n", PRACTICE_MAX_QUESTIONS);
+    term_title("----- LUYỆN TẬP -----");
+    char prompt[64];
+    snprintf(prompt, sizeof(prompt), "Số câu hỏi (1-%d, Enter = 10): ",
+             PRACTICE_MAX_QUESTIONS);
+    if(prompt_int(prompt, 1, PRACTICE_MAX_QUESTIONS, 10, &count) != 0)
         return 0;
-    }
 
-    printf("Độ khó: 1. Dễ  2. Trung bình  3. Khó  0. Tất cả (Enter = tất cả): ");
-    fflush(stdout);
-    rc = ui_read_line(line, sizeof(line));
-    if(rc == -2) return 0;
     static const char *levels[] = {"all", "easy", "medium", "hard"};
     int level = 0;
-    if(rc != 0 || (line[0] && !parse_positive_int(line, 0, 3, &level))){
-        printf("[LỖI] Hãy chọn 0, 1, 2 hoặc 3.\n");
+    if(prompt_int("Độ khó: 1. Dễ  2. Trung bình  3. Khó  0. Tất cả (Enter = tất cả): ",
+                  0, 3, 0, &level) != 0)
         return 0;
-    }
 
     /* 1. Xin đề */
     char payload[32];
@@ -752,7 +799,7 @@ int ui_practice_screen(int sockfd){
     if(!resp || !qs){
         free(resp);
         free(qs);
-        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        term_error("Hết bộ nhớ.");
         return 0;
     }
 
@@ -770,7 +817,7 @@ int ui_practice_screen(int sockfd){
     int duration;
     int n = exam_parse_questions(resp, qs, PRACTICE_MAX_QUESTIONS, &duration);
     if(n <= 0){
-        printf("[LỖI] Đề nhận từ server không hợp lệ.\n");
+        term_error("Đề nhận từ server không hợp lệ.");
         goto done;
     }
 
@@ -795,17 +842,20 @@ int ui_practice_screen(int sockfd){
     char key[PRACTICE_MAX_QUESTIONS + 1] = "";
     if(sscanf(resp, "%*d|%d|%d|%20[A-D]", &score, &total, key) != 3 ||
        total != n || (int)strlen(key) != n){
-        printf("[LỖI] Kết quả nhận từ server không hợp lệ: %s\n", resp);
+        term_error("Kết quả nhận từ server không hợp lệ: %s", resp);
         goto done;
     }
 
-    printf("\n========== KẾT QUẢ: %d/%d câu đúng (%.1f điểm) ==========\n",
+    term_title("========== KẾT QUẢ: %d/%d câu đúng (%.1f điểm) ==========",
            score, total, total > 0 ? 10.0 * score / total : 0.0);
     for(int i = 0; i < n; i++){
         int ok = answers[i] == key[i];
-        printf("  Câu %2d: bạn chọn %c, đáp án %c  %s\n", i + 1,
+        const char *mark_color = ok ? TERM_GREEN : (answers[i] == '-' ? TERM_YELLOW : TERM_RED);
+        printf("  Câu %2d: bạn chọn %c, đáp án %c  %s%s%s\n", i + 1,
                answers[i] == '-' ? '-' : answers[i], key[i],
-               ok ? "[ĐÚNG]" : (answers[i] == '-' ? "[BỎ TRỐNG]" : "[SAI]"));
+               term_c(mark_color),
+               ok ? "[ĐÚNG]" : (answers[i] == '-' ? "[BỎ TRỐNG]" : "[SAI]"),
+               term_c(TERM_RESET));
         if(!ok) printf("          %s\n", qs[i].content);
     }
 

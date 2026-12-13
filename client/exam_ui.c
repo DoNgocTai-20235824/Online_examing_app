@@ -8,6 +8,7 @@
  */
 #include "exam_ui.h"
 #include "protocol.h"
+#include "term.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,7 +94,9 @@ static void check_warnings(Timer *t, const char *prompt){
         warned = 1;
     }
     if(warned && left > 0){
-        printf("\n[!] Còn %d phút %02d giây!\n%s", left / 60, left % 60, prompt);
+        printf("\n");
+        term_warn("Còn %d phút %02d giây!", left / 60, left % 60);
+        printf("%s", prompt);
         fflush(stdout);
     }
 }
@@ -164,17 +167,21 @@ static void show_question(const ExamQuestion *qs, int n, int cur,
                           const char *answers, const Timer *t){
     int left = time_left(t);
     const ExamQuestion *q = &qs[cur];
-    printf("\n----- Câu %d/%d -----  [Còn %02d:%02d]  [Đã làm %d/%d]\n",
-           cur + 1, n, left / 60, left % 60, count_answered(answers, n), n);
+    printf("\n%s----- Câu %d/%d -----%s  [Còn %s%02d:%02d%s]  [Đã làm %d/%d]\n",
+           term_c(TERM_BOLD TERM_CYAN), cur + 1, n, term_c(TERM_RESET),
+           term_c(left <= 30 ? TERM_BOLD TERM_RED : ""), left / 60, left % 60,
+           term_c(left <= 30 ? TERM_RESET : ""),
+           count_answered(answers, n), n);
     printf("%s\n", q->content);
     for(int k = 0; k < 4; k++)
         printf("  %c. %s\n", 'A' + k, q->options[k]);
     if(answers[cur] == ANSWER_BLANK) printf("Đáp án đã chọn: (chưa chọn)\n");
-    else                             printf("Đáp án đã chọn: %c\n", answers[cur]);
+    else printf("Đáp án đã chọn: %s%c%s\n", term_c(TERM_BOLD TERM_GREEN),
+                answers[cur], term_c(TERM_RESET));
 }
 
 static void show_overview(const char *answers, int n){
-    printf("\n----- TỔNG QUAN BÀI LÀM -----\n");
+    term_title("----- TỔNG QUAN BÀI LÀM -----");
     for(int i = 0; i < n; i++){
         printf("  %2d[%c]", i + 1, answers[i] == ANSWER_BLANK ? ' ' : answers[i]);
         if((i + 1) % 10 == 0 || i == n - 1) printf("\n");
@@ -224,7 +231,7 @@ ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_s
     while(t.next_warn < WARN_COUNT && WARN_MARKS[t.next_warn] >= duration_sec)
         t.next_warn++;
 
-    printf("\n========== BẮT ĐẦU LÀM BÀI: %d câu, %d phút %02d giây ==========\n",
+    term_title("========== BẮT ĐẦU LÀM BÀI: %d câu, %d phút %02d giây ==========",
            n, duration_sec / 60, duration_sec % 60);
     printf("Lệnh: A-D chọn đáp án | - xóa đáp án | n/p câu sau/trước | <số> nhảy tới câu\n");
     printf("      l xem tổng quan | s nộp bài sớm\n");
@@ -241,12 +248,13 @@ ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_s
                                  should_stop, context);
         if(rc == -4) return EXAM_SERVER_RESULT;
         if(rc == -3){
-            printf("\n[!] HẾT GIỜ! Bài làm được nộp tự động.\n");
+            printf("\n");
+            term_warn("HẾT GIỜ! Bài làm được nộp tự động.");
             return EXAM_TIME_UP;
         }
         if(rc == -2) return EXAM_EOF;
         if(rc == -1){
-            printf("Lệnh không hợp lệ.\n");
+            term_error("Dòng nhập quá dài (tối đa %zu ký tự).", sizeof(line) - 1);
             continue;
         }
 
@@ -256,11 +264,13 @@ ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_s
         int num = parse_number(cmd);
         if(num >= 0){
             if(num >= 1 && num <= n) cur = num - 1;
-            else printf("Chỉ có câu 1 đến %d.\n", n);
+            else term_error("Không có câu %d: chỉ có câu 1 đến %d.", num, n);
             continue;
         }
         if(strlen(cmd) != 1){
-            printf("Lệnh không hợp lệ.\n");
+            /* Vd "AB", "E5", "câu 3": báo rõ cách nhập đáp án */
+            term_error("\"%.20s\" không hợp lệ. Gõ MỘT chữ A, B, C hoặc D để chọn đáp án.",
+                       cmd);
             continue;
         }
 
@@ -292,7 +302,8 @@ ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_s
                                  should_stop, context);
             if(rc == -4) return EXAM_SERVER_RESULT;
             if(rc == -3){
-                printf("\n[!] HẾT GIỜ! Bài làm được nộp tự động.\n");
+                printf("\n");
+                term_warn("HẾT GIỜ! Bài làm được nộp tự động.");
                 return EXAM_TIME_UP;
             }
             if(rc == -2) return EXAM_EOF;
@@ -300,8 +311,12 @@ ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_s
             if(rc == 0 && (a[0] == 'y' || a[0] == 'Y') && a[1] == '\0')
                 return EXAM_SUBMITTED;
             printf("Tiếp tục làm bài.\n");
+        } else if(isalpha((unsigned char)c)){
+            term_error("Đáp án '%c' không hợp lệ: chỉ được chọn A, B, C hoặc D.", cmd[0]);
         } else {
-            printf("Lệnh không hợp lệ.\n");
+            term_error("Lệnh '%c' không hợp lệ.", cmd[0]);
+            printf("Lệnh: A-D chọn đáp án | - xóa | n/p câu sau/trước | <số> nhảy tới câu"
+                   " | l tổng quan | s nộp bài\n");
         }
     }
 }
