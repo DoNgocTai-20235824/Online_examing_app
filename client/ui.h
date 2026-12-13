@@ -74,6 +74,14 @@ int ui_join_room(int sockfd);
 int ui_start_exam(int sockfd);
 
 /**
+ * @brief  Xem kết quả phòng: in danh sách phòng, nhập mã phòng, gửi OP_VIEW_RESULT
+ *         rồi in bảng điểm (hạng, tên, số câu đúng, thời điểm nộp) từ cao đến thấp.
+ *         Phòng chưa kết thúc thì server trả 207.
+ * @return 0: đã xử lý xong; -1: mất kết nối.
+ */
+int ui_view_results(int sockfd);
+
+/**
  * @brief  Luyện tập: chọn số câu + độ khó, gửi OP_PRACTICE_REQ, làm bài trên
  *         màn hình exam_run() (đếm ngược, sửa đáp án, nộp sớm), gửi
  *         OP_PRACTICE_SUBMIT rồi hiển thị điểm và phần chữa bài.

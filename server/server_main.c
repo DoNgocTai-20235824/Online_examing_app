@@ -16,6 +16,7 @@
 #include "room.h"
 #include "logger.h"
 #include "practice.h"
+#include "result.h"
 
 static void handle_create_room(ClientSession *session, const char *payload);
 static int parse_decimal_field(const char *text, int *out);
@@ -23,6 +24,7 @@ static void handle_list_rooms(ClientSession *session);
 static void handle_join_room(ClientSession *session, const char *payload);
 static void handle_start_exam(ClientSession *session, const char *payload);
 static void handle_submit_exam(ClientSession *session, const char *payload);
+static void handle_view_result(ClientSession *session, const char *payload);
 
 static void* client_handler(void* arg){
     int connfd = *((int*)arg);
@@ -56,13 +58,15 @@ static void* client_handler(void* arg){
         char user_before[sizeof(session->username)];
         snprintf(user_before, sizeof(user_before), "%s", session->username);
         session->last_status = -1;
+        session->log_room_id = -1;     // Handler thao tác trên phòng sẽ gán lại
 
         int perm = check_permission(session, hdr.opcode);
         if(perm == 204){
             printf("[SECURITY] Client fd = %d bị từ chối Opcode %d: Chưa đăng nhập (204)\n", session->sockfd, hdr.opcode);
             char err_msg[] = "204|Not logged in";
             reply(session, hdr.opcode, err_msg, sizeof(err_msg) - 1);
-            log_request(session->ip, user_before, hdr.opcode, session->last_status);
+            log_request(session->ip, user_before, hdr.opcode, -1,
+                        session->last_status);
             continue; // Bỏ qua switch, quay lại chờ request tiếp theo
         }
         switch(hdr.opcode){
@@ -96,6 +100,9 @@ static void* client_handler(void* arg){
             case OP_SUBMIT_EXAM:
                 handle_submit_exam(session, payload_buf);
                 break;
+            case OP_VIEW_RESULT:
+                handle_view_result(session, payload_buf);
+                break;
             case OP_LOGOUT:
                 room_leave(session);
                 handle_logout(session);
@@ -109,7 +116,7 @@ static void* client_handler(void* arg){
         // Ghi log request: sau LOGIN thì lấy user mới, sau LOGOUT thì lấy user cũ
         log_request(session->ip,
                     session->username[0] ? session->username : user_before,
-                    hdr.opcode, session->last_status);
+                    hdr.opcode, session->log_room_id, session->last_status);
     }
 
     room_leave(session);
@@ -161,6 +168,7 @@ static void handle_create_room(ClientSession *session, const char *payload){
 
     int room_id = 0;
     int status = room_create(session, name, num_questions, duration, &room_id);
+    if(status == ST_OK) session->log_room_id = room_id;
     char response[128];
     const char *message;
     switch(status){
@@ -246,6 +254,7 @@ static void handle_join_room(ClientSession *session, const char *payload){
               sizeof("200|Expected room_id") - 1);
         return;
     }
+    session->log_room_id = room_id;     // Ghi cả khi vào thất bại để biết phòng nào
 
     int status = room_join(session, room_id);
     char response[96];
@@ -276,6 +285,8 @@ static void handle_start_exam(ClientSession *session, const char *payload){
               sizeof("200|Expected empty payload") - 1);
         return;
     }
+    if(session->current_room_id > 0)
+        session->log_room_id = session->current_room_id;
 
     char question_payload[MAX_PAYLOAD_SIZE + 1];
     size_t question_payload_len = 0;
@@ -338,6 +349,38 @@ static void handle_start_exam(ClientSession *session, const char *payload){
 static void handle_submit_exam(ClientSession *session, const char *payload){
     printf("[EXAM] Handling SUBMIT EXAM: %s\n", payload);
     reply(session, OP_SUBMIT_EXAM, "SCORE: 8/10", 11);
+}
+
+/**
+ * Xử lý OP_VIEW_RESULT (Opcode 11), payload: "room_id".
+ * Phản hồi: "100|<n>\n" + n dòng "username|dung|tong|thoi_diem_nop\n"
+ * (điểm cao -> thấp); 206 nếu không có phòng; 207 nếu phòng chưa kết thúc.
+ */
+static void handle_view_result(ClientSession *session, const char *payload){
+    int room_id;
+    if(!parse_decimal_field(payload, &room_id) || room_id <= 0){
+        reply(session, OP_VIEW_RESULT, "200|Expected room_id",
+              sizeof("200|Expected room_id") - 1);
+        return;
+    }
+    session->log_room_id = room_id;
+
+    char response[MAX_PAYLOAD_SIZE + 1];
+    size_t response_len = 0;
+    int status = result_format_room(room_id, response, sizeof(response),
+                                    &response_len);
+    const char *message;
+    switch(status){
+        case ST_OK:
+            reply(session, OP_VIEW_RESULT, response, (uint32_t)response_len);
+            printf("[RESULT] %s viewed results of room id=%d\n",
+                   session->username, room_id);
+            return;
+        case ST_ROOM_NOT_FOUND: message = "206|Room not found"; break;
+        case ST_ROOM_BAD_STATE: message = "207|Room has not finished"; break;
+        default:                message = "999|Could not load results"; break;
+    }
+    reply(session, OP_VIEW_RESULT, message, (uint32_t)strlen(message));
 }
 
 static int parse_server_port(const char *text, int *port){

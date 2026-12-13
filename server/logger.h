@@ -5,6 +5,8 @@
  *
  * Định dạng một dòng log:
  *   [2026-11-29 14:03:12] ip=127.0.0.1 user=alice opcode=2(LOGIN) result=100
+ * Request thao tác trên một phòng có thêm trường room:
+ *   [2026-11-29 14:05:40] ip=127.0.0.1 user=alice opcode=6(START_EXAM) room=3 result=100
  */
 #ifndef LOGGER_H
 #define LOGGER_H
@@ -30,8 +32,10 @@ const char *opcode_name(uint16_t opcode);
  * @param ip      IP client (NULL/rỗng -> "-")
  * @param user    username (NULL/rỗng -> "-" nghĩa là chưa đăng nhập)
  * @param opcode  opcode của request
+ * @param room_id phòng mà request thao tác; <= 0 thì không ghi trường room
  * @param result  mã trạng thái phản hồi (status.h); < 0 nghĩa là không có phản hồi
  */
-void log_request(const char *ip, const char *user, uint16_t opcode, int result);
+void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
+                 int result);
 
 #endif

@@ -8,6 +8,7 @@
 #ifndef DB_QUERY_H
 #define DB_QUERY_H
 
+#include <stddef.h>
 #include "hash.h"
 
 #define MAX_USERNAME_LEN  64
@@ -112,5 +113,30 @@ int db_create_room(const char *name, int creator_id, int num_questions,
  *         ST_UNKNOWN_ERROR nếu có lỗi CSDL.
  */
 int db_update_room_state(int room_id, const char *status);
+
+/**
+ * @brief Lưu kết quả thi của một người trong phòng vào bảng results.
+ *        Chỉ số UNIQUE (room_id, user_id) chặn lưu hai lần cho cùng một người.
+ * @param room_id     ID phòng (> 0).
+ * @param username    Tên người dự thi (phải có trong bảng users).
+ * @param correct     Số câu đúng (0..total).
+ * @param total       Tổng số câu (> 0).
+ * @param submit_time Thời điểm nộp (Unix time); <= 0 thì lấy thời điểm hiện tại.
+ * @return ST_OK; ST_SUBMIT_REJECTED nếu người này đã có kết quả trong phòng;
+ *         ST_BAD_REQUEST nếu tham số không hợp lệ hoặc không có user;
+ *         ST_UNKNOWN_ERROR nếu có lỗi CSDL.
+ */
+int db_save_result(int room_id, const char *username, int correct, int total,
+                   long submit_time);
+
+/**
+ * @brief Ghi bảng điểm của một phòng vào out, mỗi người một dòng
+ *        "username|dung|tong|thoi_diem_nop\n" (thời điểm theo giờ máy server,
+ *        dạng "YYYY-MM-DD HH:MM:SS"), sắp xếp điểm cao -> thấp, cùng điểm thì
+ *        ai nộp trước đứng trước. Dòng không vừa out thì bỏ.
+ * @param out_len Nhận số byte đã ghi (không tính '\0').
+ * @return Số dòng đã ghi (>= 0); -1 nếu tham số không hợp lệ hoặc lỗi CSDL.
+ */
+int db_get_room_results(int room_id, char *out, size_t cap, size_t *out_len);
 
 #endif

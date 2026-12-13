@@ -578,6 +578,142 @@ int ui_start_exam(int sockfd){
 }
 
 /* ------------------------------------------------------------------
+ * Kết quả phòng thi
+ * ------------------------------------------------------------------ */
+
+#define COL_RANK    5
+#define COL_USER    20
+#define COL_SCORE   9
+
+static void print_result_row(const char *rank, const char *user,
+                             const char *score, const char *submitted){
+    printf("  ");
+    print_cell(rank, COL_RANK, 1);
+    printf("  ");
+    print_cell(user, COL_USER, 0);
+    printf("  ");
+    print_cell(score, COL_SCORE, 1);
+    printf("  %s\n", submitted);        /* Cột cuối: không cần đệm */
+}
+
+static void print_result_separator(void){
+    static const size_t cols[] = {COL_RANK, COL_USER, COL_SCORE, 19};
+    printf("  ");
+    for(size_t c = 0; c < sizeof(cols) / sizeof(cols[0]); c++){
+        for(size_t i = 0; i < cols[c]; i++) putchar('-');
+        if(c + 1 < sizeof(cols) / sizeof(cols[0])) printf("  ");
+    }
+    printf("\n");
+}
+
+/* Tách một dòng "username|dung|tong|thoi_diem_nop" (sửa tại chỗ) */
+static int split_result_line(char *line, char *fields[4]){
+    for(int i = 0; i < 4; i++){
+        fields[i] = line;
+        char *sep = strchr(line, '|');
+        if(i < 3){
+            if(!sep) return 0;
+            *sep = '\0';
+            line = sep + 1;
+        } else if(sep){
+            return 0;                   /* Thừa trường */
+        }
+    }
+    return 1;
+}
+
+int ui_view_results(int sockfd){
+    int rc = ui_list_rooms(sockfd);
+    if(rc < 0) return -1;
+
+    char line[32];
+    int room_id;
+    printf("\nMã phòng muốn xem kết quả: ");
+    fflush(stdout);
+    rc = ui_read_line(line, sizeof(line));
+    if(rc == -2) return 0;
+    if(rc != 0 || !parse_positive_int(line, 1, INT_MAX, &room_id)){
+        printf("[LỖI] Mã phòng phải là số nguyên dương.\n");
+        return 0;
+    }
+
+    char *resp = malloc(MAX_PAYLOAD_SIZE + 1);
+    if(!resp){
+        fprintf(stderr, "[LỖI] Hết bộ nhớ.\n");
+        return 0;
+    }
+    char room_id_text[32];
+    snprintf(room_id_text, sizeof(room_id_text), "%d", room_id);
+    int code = client_request(sockfd, OP_VIEW_RESULT, room_id_text,
+                              resp, MAX_PAYLOAD_SIZE + 1);
+    if(code < 0){
+        free(resp);
+        return -1;
+    }
+
+    printf("\n----- KẾT QUẢ PHÒNG %d -----\n", room_id);
+    if(code != ST_OK){
+        if(code == ST_ROOM_NOT_FOUND)
+            printf("[LỖI] Phòng %d không tồn tại.\n", room_id);
+        else if(code == ST_ROOM_BAD_STATE)
+            printf("[LỖI] Phòng %d chưa kết thúc, chưa xem được kết quả.\n", room_id);
+        else
+            print_result(code, resp);
+        free(resp);
+        return 0;
+    }
+
+    /* Dòng đầu: "100|<so_nguoi>" */
+    char *next = strchr(resp, '\n');
+    if(next) *next++ = '\0';
+    int count = 0;
+    if(sscanf(resp, "%*d|%d", &count) != 1 || count < 0){
+        printf("[LỖI] Bảng kết quả nhận từ server không hợp lệ.\n");
+        free(resp);
+        return 0;
+    }
+    if(count == 0){
+        printf("Phòng này chưa có ai nộp bài.\n");
+        free(resp);
+        return 0;
+    }
+
+    print_result_row("Hạng", "Thí sinh", "Điểm", "Thời điểm nộp");
+    print_result_separator();
+
+    /* Server đã sắp xếp điểm cao -> thấp; cùng điểm thì cùng hạng */
+    int shown = 0, rank = 0, prev_correct = -1, prev_total = -1;
+    while(next && *next){
+        char *row = next;
+        next = strchr(row, '\n');
+        if(next) *next++ = '\0';
+        if(row[0] == '\0') continue;
+
+        char *f[4];
+        int correct, total;
+        if(!split_result_line(row, f) ||
+           !parse_positive_int(f[1], 0, INT_MAX, &correct) ||
+           !parse_positive_int(f[2], 1, INT_MAX, &total)){
+            printf("  (bỏ qua dòng không hợp lệ)\n");
+            continue;
+        }
+        shown++;
+        if(correct != prev_correct || total != prev_total) rank = shown;
+        prev_correct = correct;
+        prev_total = total;
+
+        char rank_text[16], score_text[32];
+        snprintf(rank_text, sizeof(rank_text), "%d", rank);
+        snprintf(score_text, sizeof(score_text), "%d/%d", correct, total);
+        print_result_row(rank_text, f[0], score_text, f[3]);
+    }
+    printf("Tổng: %d thí sinh.\n", shown);
+
+    free(resp);
+    return 0;
+}
+
+/* ------------------------------------------------------------------
  * Luyện tập
  * ------------------------------------------------------------------ */
 

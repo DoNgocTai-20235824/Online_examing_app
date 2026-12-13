@@ -6,13 +6,14 @@ DB_OBJS = server/db/db.o server/db/hash.o server/db/db_query.o
 ROOM_CONCURRENCY_TEST = tests/test_room_concurrency
 ROOM_JOIN_TEST = tests/test_room_join
 ROOM_START_TEST = tests/test_room_start
+ROOM_RESULTS_TEST = tests/test_room_results
 MULTI_CLIENT_EXAM_TEST = scripts/test_multi_client_exam
 
 # Các mục tiêu
 all: server_app client_app
 
 # Biên dịch Server
-server_app: server/server_main.o server/session.o server/logger.o server/practice.o server/grade.o server/account.o server/room.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
+server_app: server/server_main.o server/session.o server/logger.o server/practice.o server/grade.o server/account.o server/room.o server/result.o common/framing.o common/protocol.o common/message.o $(DB_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS_SERVER)
 
 $(ROOM_CONCURRENCY_TEST): tests/test_room_concurrency.c server/room.c server/room.h server/session.h server/db/db_query.h database/schema.sql $(DB_OBJS)
@@ -33,6 +34,12 @@ $(ROOM_START_TEST): tests/test_room_start.c server/room.c server/room.h server/s
 test-room-start: $(ROOM_START_TEST)
 	./$(ROOM_START_TEST)
 
+$(ROOM_RESULTS_TEST): tests/test_room_results.c server/room.c server/room.h server/result.c server/result.h server/session.h server/db/db_query.h common/status.h database/schema.sql $(DB_OBJS)
+	$(CC) $(CFLAGS) -Iserver -Iserver/db -o $@ tests/test_room_results.c server/room.c server/result.c $(DB_OBJS) $(LDLIBS_SERVER)
+
+test-room-results: $(ROOM_RESULTS_TEST)
+	./$(ROOM_RESULTS_TEST)
+
 $(MULTI_CLIENT_EXAM_TEST): scripts/test_multi_client_exam.c common/message.o common/protocol.o common/framing.o
 	$(CC) $(CFLAGS) -o $@ $^
 
@@ -52,6 +59,8 @@ server/room.o: server/room.h server/session.h server/db/db_query.h
 server/logger.o: server/logger.h common/protocol.h
 server/practice.o: server/practice.h server/grade.h server/session.h server/db/db_query.h common/status.h
 server/grade.o: server/grade.h
+server/result.o: server/result.h server/room.h server/db/db_query.h common/status.h
+server/server_main.o: server/result.h
 client/ui.o: client/ui.h client/exam_ui.h
 client/exam_ui.o: client/exam_ui.h common/protocol.h
 server/server_main.o: server/logger.h server/practice.h server/session.h
@@ -63,6 +72,6 @@ common/message.o: common/message.c common/message.h common/protocol.h common/fra
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST) $(ROOM_JOIN_TEST) $(ROOM_START_TEST) $(MULTI_CLIENT_EXAM_TEST)
+	rm -f server/*.o server/db/*.o client/*.o common/*.o server_app client_app $(ROOM_CONCURRENCY_TEST) $(ROOM_JOIN_TEST) $(ROOM_START_TEST) $(ROOM_RESULTS_TEST) $(MULTI_CLIENT_EXAM_TEST)
 
-.PHONY: all clean test-room-concurrency test-room-join test-room-start test-multi-client-exam
+.PHONY: all clean test-room-concurrency test-room-join test-room-start test-room-results test-multi-client-exam

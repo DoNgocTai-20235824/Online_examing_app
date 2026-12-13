@@ -76,7 +76,7 @@ int main(int argc, char *argv[]){
                     rc = ui_start_exam(sockfd);
                     break;
                 case 6:
-                    printf("Chức năng đang được phát triển.\n");
+                    rc = ui_view_results(sockfd);
                     break;
                 case 7:
                     rc = ui_logout(sockfd);

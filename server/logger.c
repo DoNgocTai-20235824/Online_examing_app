@@ -49,7 +49,8 @@ const char *opcode_name(uint16_t opcode){
     }
 }
 
-void log_request(const char *ip, const char *user, uint16_t opcode, int result){
+void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
+                 int result){
     char ts[32];
     time_t now = time(NULL);
     struct tm tm_now;
@@ -60,13 +61,16 @@ void log_request(const char *ip, const char *user, uint16_t opcode, int result){
     if(result < 0) snprintf(result_text, sizeof(result_text), "-");
     else           snprintf(result_text, sizeof(result_text), "%d", result);
 
+    char room_text[24] = "";
+    if(room_id > 0) snprintf(room_text, sizeof(room_text), " room=%d", room_id);
+
     char line[256];
-    snprintf(line, sizeof(line), "[%s] ip=%s user=%s opcode=%u(%s) result=%s\n",
+    snprintf(line, sizeof(line), "[%s] ip=%s user=%s opcode=%u(%s)%s result=%s\n",
              ts,
              (ip && ip[0]) ? ip : "-",
              (user && user[0]) ? user : "-",
              (unsigned)opcode, opcode_name(opcode),
-             result_text);
+             room_text, result_text);
 
     pthread_mutex_lock(&g_log_lock);
     fputs(line, stdout);
