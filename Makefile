@@ -62,7 +62,6 @@ client/client_main.o server/server_main.o common/protocol.o: common/protocol.h
 server/server_main.o: server/room.h server/session.h server/account.h common/status.h
 server/room.o: server/room.h server/session.h server/db/db_query.h common/status.h server/grade.h server/logger.h
 server/server_main.o: server/room.h server/session.h server/account.h
-server/room.o: server/room.h server/session.h server/db/db_query.h
 server/logger.o: server/logger.h common/protocol.h
 server/practice.o: server/practice.h server/grade.h server/session.h server/db/db_query.h common/status.h
 server/grade.o: server/grade.h

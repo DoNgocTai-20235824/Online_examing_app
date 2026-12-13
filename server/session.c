@@ -10,6 +10,7 @@
 // Bảng phiên dùng chung: mỗi ô là một client đang kết nối (NULL = ô trống)
 static ClientSession* g_sessions[MAX_CLIENTS];
 static pthread_mutex_t session_table_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t session_table_changed = PTHREAD_COND_INITIALIZER;
 
 ClientSession* session_create(int sockfd){
     ClientSession* session = (ClientSession*) malloc(sizeof(ClientSession));
@@ -21,6 +22,7 @@ ClientSession* session_create(int sockfd){
     memset(session->username, 0, sizeof(session->username));
     snprintf(session->ip, sizeof(session->ip), "-");
     session->is_authencated = 0;
+    session->send_refs = 0;
     session->handler_tid = pthread_self();
     session->last_status = -1;
     session->log_room_id = -1;
@@ -75,6 +77,33 @@ ssize_t reply(ClientSession* session, uint16_t opcode, const void* payload, uint
     return ret;
 }
 
+ssize_t session_reply_by_username(const char *username, uint16_t opcode,
+                                  const void *payload, uint32_t payload_len){
+    if(!username || username[0] == '\0') return -1;
+
+    pthread_mutex_lock(&session_table_lock);
+    ClientSession *target = NULL;
+    for(int i = 0; i < MAX_CLIENTS; i++){
+        ClientSession *session = g_sessions[i];
+        if(session && session->is_authencated &&
+           strcmp(session->username, username) == 0){
+            session->send_refs++;
+            target = session;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&session_table_lock);
+    if(!target) return -1;
+
+    ssize_t result = reply(target, opcode, payload, payload_len);
+
+    pthread_mutex_lock(&session_table_lock);
+    target->send_refs--;
+    pthread_cond_broadcast(&session_table_changed);
+    pthread_mutex_unlock(&session_table_lock);
+    return result;
+}
+
 /* ------------------------------------------------------------------
  * Bảng phiên
  * ------------------------------------------------------------------ */
@@ -123,25 +152,11 @@ void session_free(ClientSession* session){
             break;
         }
     }
+    while(session->send_refs > 0)
+        pthread_cond_wait(&session_table_changed, &session_table_lock);
     pthread_mutex_unlock(&session_table_lock);
 
     session_destroy(session);
-}
-
-ClientSession* session_find_by_username(const char* username){
-    if(!username || username[0] == '\0') return NULL;
-
-    ClientSession* found = NULL;
-    pthread_mutex_lock(&session_table_lock);
-    for(int i = 0; i < MAX_CLIENTS; i++){
-        ClientSession* s = g_sessions[i];
-        if(s && s->is_authencated && strcmp(s->username, username) == 0){
-            found = s;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&session_table_lock);
-    return found;
 }
 
 int session_login(ClientSession* session, int user_id, const char* username){

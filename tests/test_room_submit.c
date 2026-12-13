@@ -62,7 +62,7 @@ int main(void){
     for(int i = 0; i < 5; i++){
         int id = db_create_user(names[i], "password");
         assert(id > 0);
-        init_session(&s[i], names[i], id, 10 + i);
+        init_session(&s[i], names[i], id, -1);
     }
     ClientSession *owner = &s[0], *alice = &s[1], *bob = &s[2],
                   *outsider = &s[3], *carol = &s[4];

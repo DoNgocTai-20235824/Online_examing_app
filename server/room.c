@@ -411,18 +411,20 @@ int room_submit_exam(ClientSession *member, int room_id, const char *answers,
     return ST_OK;
 }
 
-int room_tick(time_t now, ExamNotice *notices, size_t cap, size_t *out_notice_count){
+int room_tick(time_t now, ExamNotice *notices, size_t cap,
+              size_t *out_notice_count){
     size_t count = 0;
     int finished = 0;
     pthread_mutex_lock(&g_lock);
     for(size_t i = 0; i < g_room_count; i++){
         Room *room = &g_rooms[i];
         if(room->state != ROOM_RUNNING) continue;
-        /* Chờ hết khoảng ân hạn để bài nộp sát giờ vẫn được nhận */
         if(now > room->end_time + SUBMIT_GRACE_SEC)
-            finished += finish_room_locked(room, now, "time_up", notices, cap, &count);
-        else if(all_submitted(room))       // Dự phòng; thường đã kết thúc ngay lúc nộp
-            finished += finish_room_locked(room, now, "all_submitted", notices, cap, &count);
+            finished += finish_room_locked(room, now, "time_up",
+                                           notices, cap, &count);
+        else if(all_submitted(room))
+            finished += finish_room_locked(room, now, "all_submitted",
+                                           notices, cap, &count);
     }
     pthread_mutex_unlock(&g_lock);
     if(out_notice_count) *out_notice_count = count;
