@@ -170,9 +170,11 @@ static int submit_exam(ClientTask *task, int sockfd, int room_id){
     char request[128];
     char response[MAX_PAYLOAD_SIZE + 1] = {0};
     snprintf(request, sizeof(request), "%d|A,B,C", room_id);
+    int correct = -1, total = -1;
     if(request_response(sockfd, OP_SUBMIT_EXAM, request, OP_SUBMIT_EXAM,
                         response, sizeof(response)) != 0 ||
-       strncmp(response, "SCORE:", 6) != 0){
+       sscanf(response, "100|%d|%d", &correct, &total) != 2 ||
+       total != 3 || correct < 0 || correct > total){
         snprintf(task->error, sizeof(task->error), "exam submission failed: %.180s",
                  response);
         return -1;

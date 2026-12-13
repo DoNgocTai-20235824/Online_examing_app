@@ -290,10 +290,24 @@ ExamOutcome exam_run_interruptible(const ExamQuestion *qs, int n, int duration_s
         } else if(c == 'L'){
             show_overview(answers, n);
         } else if(c == 'S'){
-            int blank = n - count_answered(answers, n);
+            int answered = count_answered(answers, n);
+            int blank = n - answered;
             const char *confirm = "Nộp bài ngay? (y/n): ";
-            if(blank > 0)
-                printf("Bạn còn %d câu chưa trả lời. ", blank);
+            printf("Đã làm %d/%d câu.\n", answered, n);
+            if(blank > 0){
+                /* Liệt kê các câu bỏ trống để người làm quay lại nếu muốn */
+                printf("%s", term_c(TERM_BOLD TERM_YELLOW));
+                printf("[!] Còn %d câu chưa làm:", blank);
+                int listed = 0;
+                for(int i = 0; i < n && listed < 20; i++)
+                    if(answers[i] == ANSWER_BLANK){
+                        printf(" %d", i + 1);
+                        listed++;
+                    }
+                if(blank > listed) printf(" ...");
+                printf("%s\n", term_c(TERM_RESET));
+                printf("Câu bỏ trống tính là sai. Chọn n rồi gõ số câu để quay lại làm.\n");
+            }
             printf("%s", confirm);
             fflush(stdout);
 
