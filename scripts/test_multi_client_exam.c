@@ -492,10 +492,40 @@ static int wait_for_server(pid_t server_pid){
     }
 }
 
-static void stop_server(pid_t server_pid){
-    if(server_pid <= 0) return;
-    if(kill(server_pid, SIGTERM) != 0 && errno != ESRCH) perror("stop server");
-    while(waitpid(server_pid, NULL, 0) < 0 && errno == EINTR){}
+static int stop_server(pid_t server_pid, int active_client_fd){
+    if(server_pid <= 0) return -1;
+    if(kill(server_pid, SIGINT) != 0 && errno != ESRCH){
+        perror("stop server");
+        return -1;
+    }
+
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(server_pid, &status, 0);
+    } while(waited < 0 && errno == EINTR);
+    if(waited != server_pid){
+        perror("wait for server shutdown");
+        if(active_client_fd >= 0) close(active_client_fd);
+        return -1;
+    }
+
+    int client_closed = 1;
+    if(active_client_fd >= 0){
+        struct timeval timeout = {3, 0};
+        setsockopt(active_client_fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &timeout, sizeof(timeout));
+        char byte;
+        ssize_t received;
+        do {
+            received = recv(active_client_fd, &byte, sizeof(byte), 0);
+        } while(received < 0 && errno == EINTR);
+        client_closed = received == 0;
+        close(active_client_fd);
+    }
+
+    return WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS &&
+           client_closed ? 0 : -1;
 }
 
 static void remove_work_dir(const char *work_dir){
@@ -549,7 +579,7 @@ int main(void){
         return EXIT_FAILURE;
     }
     if(wait_for_server(server_pid) != 0){
-        stop_server(server_pid);
+        stop_server(server_pid, -1);
         fprintf(stderr, "Server log: %s/server.log\n", work_dir);
         return EXIT_FAILURE;
     }
@@ -589,10 +619,28 @@ int main(void){
         server_alive = waitpid(server_pid, &status, WNOHANG) == 0;
     }
 
-    stop_server(server_pid);
+    int active_client_fd = -1;
+    int graceful_shutdown = -1;
+    int active_client_ready = 0;
+    if(passed_count == TOTAL_CLIENT_COUNT){
+        active_client_fd = connect_server();
+        char pong[MAX_PAYLOAD_SIZE + 1] = {0};
+        if(active_client_fd < 0 ||
+           request_response(active_client_fd, OP_PING, "", OP_PONG,
+                            pong, sizeof(pong)) != 0 ||
+           strcmp(pong, "PONG") != 0){
+            fprintf(stderr, "Could not establish an active client before shutdown\n");
+            if(active_client_fd >= 0) close(active_client_fd);
+            active_client_fd = -1;
+        } else {
+            active_client_ready = 1;
+        }
+    }
+    graceful_shutdown = stop_server(server_pid, active_client_fd);
 
     if(passed_count == TOTAL_CLIENT_COUNT && server_alive &&
-       disconnect_count == DISCONNECT_CLIENT_COUNT){
+       disconnect_count == DISCONNECT_CLIENT_COUNT && active_client_ready &&
+       graceful_shutdown == 0){
         int same_exam = 1;
         for(int i = 1; i < TOTAL_CLIENT_COUNT; i++){
             if(clients[i].question_payload_len != clients[0].question_payload_len ||
@@ -608,6 +656,7 @@ int main(void){
             }
             int submit_entries = count_log_entries(log_path, "opcode=7(SUBMIT_EXAM)");
             int logout_entries = count_log_entries(log_path, "opcode=9(LOGOUT)");
+            int shutdown_entries = count_log_entries(log_path, "event=SERVER_SHUTDOWN");
             if(submit_entries != CLIENT_COUNT || logout_entries != CLIENT_COUNT){
                 fprintf(stderr,
                         "FAIL: expected %d submit and logout log entries, got %d and %d\n",
@@ -615,8 +664,15 @@ int main(void){
                 fprintf(stderr, "Server log: %s\n", log_path);
                 return EXIT_FAILURE;
             }
+            if(shutdown_entries != 1){
+                fprintf(stderr, "FAIL: expected one flushed SERVER_SHUTDOWN event, got %d\n",
+                        shutdown_entries);
+                fprintf(stderr, "Server log: %s\n", log_path);
+                return EXIT_FAILURE;
+            }
             printf("PASS: %d clients received the same exam, submitted, and logged out; "
                    "%d extra client disconnected during the exam; server stayed alive "
+                   "and shut down cleanly with an active client socket "
                    "(room %d; submit log entries=%d; logout log entries=%d)\n",
                    CLIENT_COUNT, DISCONNECT_CLIENT_COUNT, shared_room_id,
                    submit_entries, logout_entries);
@@ -631,8 +687,9 @@ int main(void){
                 clients[i].error[0] ? clients[i].error :
                 (clients[i].success ? "passed" : "did not complete the exam"));
     fprintf(stderr, "FAIL: only %d/%d test clients completed; server_alive=%d, "
-            "disconnected=%d/%d\n", passed_count, TOTAL_CLIENT_COUNT, server_alive,
-            disconnect_count, DISCONNECT_CLIENT_COUNT);
+            "disconnected=%d/%d, graceful_shutdown=%d\n", passed_count,
+            TOTAL_CLIENT_COUNT, server_alive, disconnect_count,
+            DISCONNECT_CLIENT_COUNT, graceful_shutdown);
     fprintf(stderr, "Server log: %s/server.log\n", work_dir);
     return EXIT_FAILURE;
 }

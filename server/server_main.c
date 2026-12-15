@@ -5,10 +5,11 @@
 #include <limits.h>
 #include <unistd.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <pthread.h>
-#include <signal.h>
 #include <time.h>
 #include "protocol.h"
 #include "status.h"
@@ -21,6 +22,9 @@
 #include "practice.h"
 #include "result.h"
 
+static volatile sig_atomic_t g_shutdown_requested;
+static volatile sig_atomic_t g_signal_pipe_write = -1;
+
 static void handle_create_room(ClientSession *session, const char *payload);
 static int parse_decimal_field(const char *text, int *out);
 static void handle_list_rooms(ClientSession *session);
@@ -28,6 +32,46 @@ static void handle_join_room(ClientSession *session, const char *payload);
 static void handle_start_exam(ClientSession *session, const char *payload);
 static void handle_submit_exam(ClientSession *session, const char *payload);
 static void handle_view_result(ClientSession *session, const char *payload);
+
+static void shutdown_signal_handler(int signal_number){
+    (void)signal_number;
+    g_shutdown_requested = 1;
+    int pipe_fd = g_signal_pipe_write;
+    if(pipe_fd >= 0){
+        char notification = 1;
+        ssize_t ignored = write(pipe_fd, &notification, sizeof(notification));
+        (void)ignored;
+    }
+}
+
+static int configure_shutdown_signals(int pipe_fds[2]){
+    if(pipe(pipe_fds) != 0){
+        perror("[SERVER] pipe");
+        return -1;
+    }
+
+    int flags = fcntl(pipe_fds[1], F_GETFL, 0);
+    if(flags < 0 || fcntl(pipe_fds[1], F_SETFL, flags | O_NONBLOCK) < 0){
+        perror("[SERVER] configure signal pipe");
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        return -1;
+    }
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = shutdown_signal_handler;
+    sigemptyset(&action.sa_mask);
+    if(sigaction(SIGINT, &action, NULL) != 0 ||
+       sigaction(SIGTERM, &action, NULL) != 0){
+        perror("[SERVER] sigaction");
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        return -1;
+    }
+    g_signal_pipe_write = pipe_fds[1];
+    return 0;
+}
 
 static void* client_handler(void* arg){
     int connfd = *((int*)arg);
@@ -480,8 +524,9 @@ static void *timer_thread(void *arg){
         cap = 0;
     }
 
-    for(;;){
+    while(!g_shutdown_requested){
         sleep(1);                           // Không giữ khóa nào trong lúc ngủ
+        if(g_shutdown_requested) break;
         size_t count = 0;
         room_tick(time(NULL), notices, cap, &count);
 
@@ -543,8 +588,6 @@ static int setup_server_socket(int port){
 }
 
 int main(int argc, char *argv[]){
-    signal(SIGPIPE, SIG_IGN);
-
     int port = DEFAULT_PORT;
     if(argc > 2 || (argc == 2 && !parse_server_port(argv[1], &port))){
         fprintf(stderr, "Usage: %s [port]\n", argv[0]);
@@ -553,7 +596,14 @@ int main(int argc, char *argv[]){
 
     // Client rớt giữa chừng: ghi vào socket đã đóng sinh SIGPIPE làm chết cả
     // server (vd luồng timer push kết quả). Bỏ qua để send trả lỗi EPIPE.
-    signal(SIGPIPE, SIG_IGN);
+    struct sigaction ignore_pipe;
+    memset(&ignore_pipe, 0, sizeof(ignore_pipe));
+    ignore_pipe.sa_handler = SIG_IGN;
+    sigemptyset(&ignore_pipe.sa_mask);
+    if(sigaction(SIGPIPE, &ignore_pipe, NULL) != 0){
+        perror("[SERVER] sigaction(SIGPIPE)");
+        return EXIT_FAILURE;
+    }
 
     if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0 ||
        db_exec_file(DB_SEED_PATH) != 0){
@@ -566,22 +616,52 @@ int main(int argc, char *argv[]){
         printf("[SERVER] Ghi log vao %s\n", LOG_DEFAULT_PATH);
 
     int listenfd = setup_server_socket(port);
+    int signal_pipe[2];
+    if(configure_shutdown_signals(signal_pipe) != 0){
+        close(listenfd);
+        logger_close();
+        db_disconnect();
+        return EXIT_FAILURE;
+    }
 
-    // Luồng timer: mỗi giây quét các phòng RUNNING để kết thúc phòng hết giờ
+    // Luồng timer: mỗi giây quét các phòng RUNNING để kết thúc phòng hết giờ.
     pthread_t timer_tid;
     int timer_rc = pthread_create(&timer_tid, NULL, timer_thread, NULL);
     if(timer_rc != 0){
         fprintf(stderr, "[SERVER] Khong tao duoc luong timer: %s\n", strerror(timer_rc));
         close(listenfd);
+        g_signal_pipe_write = -1;
+        close(signal_pipe[0]);
+        close(signal_pipe[1]);
+        logger_close();
+        db_disconnect();
         return EXIT_FAILURE;
     }
-    pthread_detach(timer_tid);
 
-    for(;;){
+    struct pollfd watched_fds[2] = {
+        {.fd = listenfd, .events = POLLIN},
+        {.fd = signal_pipe[0], .events = POLLIN}
+    };
+    while(!g_shutdown_requested){
+        int ready = poll(watched_fds, 2, -1);
+        if(ready < 0){
+            if(errno == EINTR) continue;
+            perror("[SERVER] poll");
+            g_shutdown_requested = 1;
+            break;
+        }
+        if(watched_fds[1].revents & POLLIN) break;
+        if(!(watched_fds[0].revents & POLLIN)) continue;
+
         struct sockaddr_in cliaddr;
         socklen_t clilen = sizeof(cliaddr);
         int connfd = accept(listenfd, (struct sockaddr*)&cliaddr, &clilen);
-        if(connfd < 0) continue;
+        if(connfd < 0){
+            if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            perror("[SERVER] accept");
+            continue;
+        }
 
         int *pconnfd = malloc(sizeof(*pconnfd));
         if(!pconnfd){
@@ -599,4 +679,18 @@ int main(int argc, char *argv[]){
             free(pconnfd);
         }
     }
+
+    printf("[SERVER] Graceful shutdown requested\n");
+    close(listenfd);
+    g_shutdown_requested = 1;
+    pthread_join(timer_tid, NULL);
+    session_shutdown_all();
+    session_wait_all_closed();
+    log_event("SERVER_SHUTDOWN", 0, NULL, "result=complete");
+    fflush(NULL);
+    db_disconnect();
+    logger_close();
+    close(signal_pipe[0]);
+    close(signal_pipe[1]);
+    return EXIT_SUCCESS;
 }
