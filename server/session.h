@@ -81,6 +81,10 @@ ClientSession* session_alloc(int sockfd);
  */
 void session_free(ClientSession* session);
 
+/** Đóng mềm mọi socket client và chờ các handler gỡ hết session. */
+void session_shutdown_all(void);
+void session_wait_all_closed(void);
+
 /**
  * Đánh dấu phiên đã đăng nhập bằng username này — kiểm tra trùng và gán
  * được làm trong CÙNG một lần khóa bảng, nên 2 nơi đăng nhập cùng lúc

@@ -13,8 +13,13 @@ Test khởi chạy server cô lập trên một cổng tạm, tạo 20 client đ
 phụ ngắt kết nối giữa kỳ thi; sau khi hết giờ, test xác nhận server vẫn sống,
 cả 20 client trực tuyến nộp bài thành công và bảng điểm có đủ 21 thành viên
 (client đã ngắt kết nối nhận 0 điểm). Test cũng kiểm tra log có đủ 20 request nộp bài
-cùng 20 request đăng xuất. Cơ sở dữ liệu và log test được tạo trong thư mục
-tạm.
+cùng 20 request đăng xuất. Cuối test, server nhận SIGINT khi còn một client
+đang kết nối; test xác nhận socket được đóng, server thoát thành công và log
+đã ghi sự kiện shutdown. Cơ sở dữ liệu và log test được tạo trong thư mục tạm.
+
+Server xử lý Ctrl+C bằng cách ngừng nhận kết nối, dừng timer, đóng socket của
+các client đang hoạt động, chờ các thread kết thúc rồi đóng SQLite và flush
+file log.
 
 Mỗi client nộp bài dạng `room_id|A,B,C`; test kiểm tra server trả đúng định
 dạng `100|so_cau_dung|3`. Server chấm bằng `grade()` và lưu kết quả vào DB;

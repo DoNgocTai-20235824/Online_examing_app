@@ -11,6 +11,7 @@
 static ClientSession* g_sessions[MAX_CLIENTS];
 static pthread_mutex_t session_table_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t session_table_changed = PTHREAD_COND_INITIALIZER;
+static int g_sessions_shutting_down;
 
 ClientSession* session_create(int sockfd){
     ClientSession* session = (ClientSession*) malloc(sizeof(ClientSession));
@@ -120,6 +121,11 @@ ClientSession* session_alloc(int sockfd){
 
     // Tìm ô trống trong bảng và đặt phiên vào
     pthread_mutex_lock(&session_table_lock);
+    if(g_sessions_shutting_down){
+        pthread_mutex_unlock(&session_table_lock);
+        session_destroy(session);
+        return NULL;
+    }
     for(int i = 0; i < MAX_CLIENTS; i++){
         if(g_sessions[i] == NULL){
             g_sessions[i] = session;
@@ -144,19 +150,48 @@ void session_free(ClientSession* session){
         printf("[SESSION] %s user=%s ngat ket noi -> giai phong phien\n",
                session->ip, session->username);
 
-    // Gỡ khỏi bảng trước để không thread nào tìm thấy phiên này nữa
     pthread_mutex_lock(&session_table_lock);
+    while(session->send_refs > 0)
+        pthread_cond_wait(&session_table_changed, &session_table_lock);
+
+    // Chỉ gỡ phiên sau khi không còn broadcast nào đang dùng nó.
     for(int i = 0; i < MAX_CLIENTS; i++){
         if(g_sessions[i] == session){
             g_sessions[i] = NULL;
+            pthread_cond_broadcast(&session_table_changed);
             break;
         }
     }
-    while(session->send_refs > 0)
-        pthread_cond_wait(&session_table_changed, &session_table_lock);
     pthread_mutex_unlock(&session_table_lock);
 
     session_destroy(session);
+}
+
+void session_shutdown_all(void){
+    pthread_mutex_lock(&session_table_lock);
+    g_sessions_shutting_down = 1;
+    for(int i = 0; i < MAX_CLIENTS; i++){
+        ClientSession *session = g_sessions[i];
+        if(session && session->sockfd >= 0)
+            shutdown(session->sockfd, SHUT_RDWR);
+    }
+    pthread_mutex_unlock(&session_table_lock);
+}
+
+void session_wait_all_closed(void){
+    pthread_mutex_lock(&session_table_lock);
+    for(;;){
+        int any_sessions = 0;
+        for(int i = 0; i < MAX_CLIENTS; i++){
+            if(g_sessions[i]){
+                any_sessions = 1;
+                break;
+            }
+        }
+        if(!any_sessions) break;
+        pthread_cond_wait(&session_table_changed, &session_table_lock);
+    }
+    pthread_mutex_unlock(&session_table_lock);
 }
 
 int session_login(ClientSession* session, int user_id, const char* username){
