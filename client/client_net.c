@@ -14,11 +14,16 @@
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <time.h>
+#include <errno.h>
+
+#define CLIENT_HEARTBEAT_INTERVAL_SEC 20
 
 typedef struct {
     int sockfd;
     pthread_t recv_tid;
     int recv_started;
+    pthread_t heartbeat_tid;
+    int heartbeat_started;
     int is_running;
     pthread_mutex_t lock;
     pthread_mutex_t request_lock;
@@ -34,6 +39,39 @@ typedef struct {
 } ClientNetContext;
 
 static ClientNetContext g_ctx;
+
+static void* heartbeat_thread_func(void *arg){
+    (void)arg;
+    for(;;){
+        pthread_mutex_lock(&g_ctx.lock);
+        if(!g_ctx.is_running){
+            pthread_mutex_unlock(&g_ctx.lock);
+            break;
+        }
+
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += CLIENT_HEARTBEAT_INTERVAL_SEC;
+        int wait_status = 0;
+        while(g_ctx.is_running && wait_status != ETIMEDOUT)
+            wait_status = pthread_cond_timedwait(&g_ctx.cond, &g_ctx.lock,
+                                                 &deadline);
+        int should_ping = g_ctx.is_running && wait_status == ETIMEDOUT;
+        int should_stop = wait_status != 0 && wait_status != ETIMEDOUT;
+        int sockfd = g_ctx.sockfd;
+        pthread_mutex_unlock(&g_ctx.lock);
+
+        if(should_stop) break;
+        if(!should_ping) continue;
+
+        char response[16];
+        if(client_request(sockfd, OP_PING, NULL, response, sizeof(response)) < 0 ||
+           strcmp(response, "PONG") != 0){
+            break;
+        }
+    }
+    return NULL;
+}
 
 // Luong nhan ngam doc socket lien tuc
 static void* recv_thread_func(void* arg){
@@ -142,6 +180,24 @@ int client_connect(const char *host, int port){
         return -1;
     }
     g_ctx.recv_started = 1;
+
+    rc = pthread_create(&g_ctx.heartbeat_tid, NULL, heartbeat_thread_func, NULL);
+    if(rc != 0){
+        fprintf(stderr, "pthread_create heartbeat failed: %s\n", strerror(rc));
+        pthread_mutex_lock(&g_ctx.lock);
+        g_ctx.is_running = 0;
+        pthread_cond_broadcast(&g_ctx.cond);
+        pthread_mutex_unlock(&g_ctx.lock);
+        shutdown(sockfd, SHUT_RDWR);
+        pthread_join(g_ctx.recv_tid, NULL);
+        g_ctx.recv_started = 0;
+        pthread_mutex_destroy(&g_ctx.request_lock);
+        pthread_cond_destroy(&g_ctx.cond);
+        pthread_mutex_destroy(&g_ctx.lock);
+        close(sockfd);
+        return -1;
+    }
+    g_ctx.heartbeat_started = 1;
     return sockfd;
 }
 
@@ -157,6 +213,10 @@ void client_disconnect(int sockfd){
     if(g_ctx.recv_started){
         pthread_join(g_ctx.recv_tid, NULL);
         g_ctx.recv_started = 0;
+    }
+    if(g_ctx.heartbeat_started){
+        pthread_join(g_ctx.heartbeat_tid, NULL);
+        g_ctx.heartbeat_started = 0;
     }
     if(sockfd >= 0) close(sockfd);
     g_ctx.sockfd = -1;

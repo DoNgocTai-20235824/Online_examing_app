@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/time.h>
 #include "protocol.h"
 #include "status.h"
 #include <message.h>
@@ -24,6 +25,7 @@
 
 static volatile sig_atomic_t g_shutdown_requested;
 static volatile sig_atomic_t g_signal_pipe_write = -1;
+static int g_client_recv_timeout_sec = 90;
 
 static void handle_create_room(ClientSession *session, const char *payload);
 static int parse_decimal_field(const char *text, int *out);
@@ -91,10 +93,19 @@ static void* client_handler(void* arg){
     for(;;){
         memset(&hdr, 0, sizeof(hdr));
         memset(payload_buf, 0, sizeof(payload_buf));
+        errno = 0;
         ssize_t bytes_read = recv_msg(connfd, &hdr, payload_buf, MAX_PAYLOAD_SIZE);
         if(bytes_read < 0){
-            printf("[SERVER Thread %lu] Client socket_fd = %d ngat ket noi.\n",
-                   (unsigned long)pthread_self(), connfd);
+            int recv_error = errno;
+            if(recv_error == EAGAIN || recv_error == EWOULDBLOCK){
+                log_event("CLIENT_TIMEOUT", session->current_room_id,
+                          session->username, "reason=receive_idle_timeout");
+                printf("[SERVER Thread %lu] Client socket_fd = %d timed out.\n",
+                       (unsigned long)pthread_self(), connfd);
+            } else {
+                printf("[SERVER Thread %lu] Client socket_fd = %d ngat ket noi.\n",
+                       (unsigned long)pthread_self(), connfd);
+            }
             break;
         }
 
@@ -559,6 +570,20 @@ static int parse_server_port(const char *text, int *port){
     return 1;
 }
 
+static int parse_client_timeout(const char *text, int *timeout_sec){
+    if(!text || !text[0] || !timeout_sec) return 0;
+    for(const unsigned char *p = (const unsigned char *)text; *p; p++)
+        if(*p < '0' || *p > '9') return 0;
+
+    errno = 0;
+    char *end;
+    long value = strtol(text, &end, 10);
+    if(errno == ERANGE || *end != '\0' || value < 1 || value > 86400)
+        return 0;
+    *timeout_sec = (int)value;
+    return 1;
+}
+
 static int setup_server_socket(int port){
     int listenfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if(listenfd < 0){
@@ -589,8 +614,10 @@ static int setup_server_socket(int port){
 
 int main(int argc, char *argv[]){
     int port = DEFAULT_PORT;
-    if(argc > 2 || (argc == 2 && !parse_server_port(argv[1], &port))){
-        fprintf(stderr, "Usage: %s [port]\n", argv[0]);
+    if(argc > 3 || (argc >= 2 && !parse_server_port(argv[1], &port)) ||
+       (argc == 3 && !parse_client_timeout(argv[2], &g_client_recv_timeout_sec))){
+        fprintf(stderr, "Usage: %s [port [client_receive_timeout_seconds]]\n",
+                argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -660,6 +687,17 @@ int main(int argc, char *argv[]){
             if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
             perror("[SERVER] accept");
+            continue;
+        }
+
+        struct timeval recv_timeout = {
+            .tv_sec = g_client_recv_timeout_sec,
+            .tv_usec = 0
+        };
+        if(setsockopt(connfd, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout,
+                      sizeof(recv_timeout)) != 0){
+            perror("[SERVER] setsockopt(SO_RCVTIMEO)");
+            close(connfd);
             continue;
         }
 

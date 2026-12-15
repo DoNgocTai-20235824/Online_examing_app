@@ -19,7 +19,11 @@ cùng 20 request đăng xuất. Cuối test, server nhận SIGINT khi còn một
 
 Server xử lý Ctrl+C bằng cách ngừng nhận kết nối, dừng timer, đóng socket của
 các client đang hoạt động, chờ các thread kết thúc rồi đóng SQLite và flush
-file log.
+file log. Server mặc định đóng kết nối không nhận dữ liệu trong 90 giây; client
+CLI gửi PING định kỳ để giữ phiên trong lúc người dùng chờ hoặc làm bài. Có thể
+đổi timeout (giây) bằng đối số thứ hai: `./server_app [port [timeout_seconds]]`.
+Stress test kiểm tra client im lặng bị ngắt, client ping đều vẫn sống, đồng thời
+chạy lại kịch bản 20 client.
 
 Mỗi client nộp bài dạng `room_id|A,B,C`; test kiểm tra server trả đúng định
 dạng `100|so_cau_dung|3`. Server chấm bằng `grade()` và lưu kết quả vào DB;

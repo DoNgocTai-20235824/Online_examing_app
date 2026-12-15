@@ -422,14 +422,17 @@ static int choose_test_port(void){
     return test_port;
 }
 
-static pid_t start_server(const char *server_path, const char *work_dir){
+static pid_t start_server(const char *server_path, const char *work_dir,
+                          int recv_timeout_sec){
     char output_path[PATH_MAX];
     char port_text[16];
+    char timeout_text[16];
     if(join_path(output_path, sizeof(output_path), work_dir, "server.out") != 0){
         fprintf(stderr, "Server output path is too long\n");
         return -1;
     }
     snprintf(port_text, sizeof(port_text), "%d", test_port);
+    snprintf(timeout_text, sizeof(timeout_text), "%d", recv_timeout_sec);
     int output_fd = open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if(output_fd < 0){
         perror("open server output");
@@ -447,7 +450,7 @@ static pid_t start_server(const char *server_path, const char *work_dir){
            dup2(output_fd, STDERR_FILENO) < 0)
             _exit(EXIT_FAILURE);
         close(output_fd);
-        execl(server_path, server_path, port_text, (char *)NULL);
+        execl(server_path, server_path, port_text, timeout_text, (char *)NULL);
         _exit(EXIT_FAILURE);
     }
     close(output_fd);
@@ -560,6 +563,83 @@ static int count_log_entries(const char *log_path, const char *entry){
     return count;
 }
 
+static int ping_client(int sockfd){
+    char response[MAX_PAYLOAD_SIZE + 1] = {0};
+    return request_response(sockfd, OP_PING, "", OP_PONG, response,
+                            sizeof(response)) == 0 &&
+           strcmp(response, "PONG") == 0 ? 0 : -1;
+}
+
+static int test_receive_timeout(const char *server_path, const char *work_dir){
+    pid_t server_pid = start_server(server_path, work_dir, 2);
+    if(server_pid < 0 || wait_for_server(server_pid) != 0){
+        if(server_pid > 0) stop_server(server_pid, -1);
+        fprintf(stderr, "Could not start short-timeout test server\n");
+        return -1;
+    }
+
+    int silent_fd = connect_server();
+    if(silent_fd < 0){
+        stop_server(server_pid, -1);
+        fprintf(stderr, "Could not connect silent test client\n");
+        return -1;
+    }
+    struct timeval timeout = {6, 0};
+    setsockopt(silent_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    char byte;
+    ssize_t received;
+    do {
+        received = recv(silent_fd, &byte, sizeof(byte), 0);
+    } while(received < 0 && errno == EINTR);
+    close(silent_fd);
+    if(received != 0){
+        stop_server(server_pid, -1);
+        fprintf(stderr, "Silent client was not closed by receive timeout\n");
+        return -1;
+    }
+
+    int active_fd = connect_server();
+    if(active_fd < 0 || ping_client(active_fd) != 0){
+        if(active_fd >= 0) close(active_fd);
+        stop_server(server_pid, -1);
+        fprintf(stderr, "Active client could not send its initial ping\n");
+        return -1;
+    }
+    struct timespec pause = {1, 0};
+    for(int ping = 0; ping < 4; ping++){
+        nanosleep(&pause, NULL);
+        if(ping_client(active_fd) != 0){
+            close(active_fd);
+            stop_server(server_pid, -1);
+            fprintf(stderr, "Active client was not kept alive by ping traffic\n");
+            return -1;
+        }
+    }
+
+    char log_path[PATH_MAX];
+    if(join_path(log_path, sizeof(log_path), work_dir, "server.log") != 0){
+        close(active_fd);
+        stop_server(server_pid, -1);
+        return -1;
+    }
+    int stopped_cleanly = stop_server(server_pid, active_fd) == 0;
+    int timeout_events = count_log_entries(log_path, "event=CLIENT_TIMEOUT");
+    int shutdown_events = count_log_entries(log_path, "event=SERVER_SHUTDOWN");
+    if(!stopped_cleanly || timeout_events != 1 || shutdown_events != 1){
+        fprintf(stderr,
+                "Receive-timeout test failed: stopped=%d timeout_events=%d shutdown_events=%d\n",
+                stopped_cleanly, timeout_events, shutdown_events);
+        fprintf(stderr, "Server log: %s\n", log_path);
+        return -1;
+    }
+    if(unlink(log_path) != 0){
+        perror("clear receive-timeout test log");
+        return -1;
+    }
+
+    return 0;
+}
+
 int main(void){
     char root[PATH_MAX];
     char work_dir[PATH_MAX];
@@ -574,7 +654,12 @@ int main(void){
         return EXIT_FAILURE;
     }
 
-    pid_t server_pid = start_server(server_path, work_dir);
+    if(test_receive_timeout(server_path, work_dir) != 0){
+        fprintf(stderr, "Receive-timeout test workspace: %s\n", work_dir);
+        return EXIT_FAILURE;
+    }
+
+    pid_t server_pid = start_server(server_path, work_dir, 90);
     if(server_pid < 0){
         return EXIT_FAILURE;
     }
@@ -672,7 +757,8 @@ int main(void){
             }
             printf("PASS: %d clients received the same exam, submitted, and logged out; "
                    "%d extra client disconnected during the exam; server stayed alive "
-                   "and shut down cleanly with an active client socket "
+                   "and shut down cleanly with an active client socket; "
+                   "silent-client timeout and periodic PING checks passed "
                    "(room %d; submit log entries=%d; logout log entries=%d)\n",
                    CLIENT_COUNT, DISCONNECT_CLIENT_COUNT, shared_room_id,
                    submit_entries, logout_entries);
