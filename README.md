@@ -25,6 +25,22 @@ CLI gửi PING định kỳ để giữ phiên trong lúc người dùng chờ h
 Stress test kiểm tra client im lặng bị ngắt, client ping đều vẫn sống, đồng thời
 chạy lại kịch bản 20 client.
 
+Để chạy lại toàn bộ test server và lặp stress test hai lần:
+
+```sh
+make test-server-side
+```
+
+Để chạy demo tương tác theo mục 8 của `scripts/Task.docx`, mở terminal server:
+
+```sh
+make demo-server
+```
+
+Mở ba terminal client và chạy lệnh `client_app` được script in ra; mở terminal
+thứ năm với lệnh `tail -f` được in ra để theo dõi log. Có thể chỉ định cổng và
+idle timeout, ví dụ `./scripts/demo_server.sh 9000 90`. Dừng server bằng Ctrl+C.
+
 Mỗi client nộp bài dạng `room_id|A,B,C`; test kiểm tra server trả đúng định
 dạng `100|so_cau_dung|3`. Server chấm bằng `grade()` và lưu kết quả vào DB;
 nộp lần hai, nộp khi phòng không RUNNING hoặc quá `end_time + 2` giây bị từ chối
