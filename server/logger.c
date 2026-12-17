@@ -10,10 +10,9 @@ static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 int logger_init(const char *path){
     pthread_mutex_lock(&g_log_lock);
     if(g_log_file) fclose(g_log_file);
-    g_log_file = fopen(path ? path : LOG_DEFAULT_PATH, "a");
+    g_log_file = fopen(path, "a");
     int ok = g_log_file != NULL;
     pthread_mutex_unlock(&g_log_lock);
-
     if(!ok) perror("[LOG] Khong mo duoc file log");
     return ok ? 0 : -1;
 }
@@ -49,7 +48,6 @@ const char *opcode_name(uint16_t opcode){
     }
 }
 
-/* Thời điểm hiện tại dạng "YYYY-MM-DD HH:MM:SS" */
 static void format_now(char *ts, size_t cap){
     time_t now = time(NULL);
     struct tm tm_now;
@@ -57,7 +55,6 @@ static void format_now(char *ts, size_t cap){
     strftime(ts, cap, "%Y-%m-%d %H:%M:%S", &tm_now);
 }
 
-/* Ghi một dòng ra màn hình và file log (giữ g_log_lock trong lúc ghi) */
 static void write_line(const char *line){
     pthread_mutex_lock(&g_log_lock);
     fputs(line, stdout);

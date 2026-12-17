@@ -1,15 +1,7 @@
--- =============================================================
--- seed.sql
--- Ngân hàng 60 câu hỏi trắc nghiệm về Lập trình mạng.
---   - Độ khó: 20 easy, 27 medium, 13 hard
---   - Chủ đề (topic): network, tcp, udp, socket, io, thread, application
---   - Đáp án đúng phân bố đều: 15 A, 15 B, 15 C, 15 D
--- Chạy sau schema.sql. Dùng INSERT OR IGNORE với id cố định nên
--- có thể chạy lại nhiều lần mà không sinh bản ghi trùng.
--- =============================================================
+-- Ngân hàng 60 câu: 20 easy, 27 medium, 13 hard. id cố định nên chạy lại không sinh dòng trùng.
 
 INSERT OR IGNORE INTO questions (id, content, option_a, option_b, option_c, option_d, answer, difficulty, topic) VALUES
--- ---------------------------- EASY ----------------------------
+-- Easy
 (1,  'TCP hoạt động ở tầng nào của mô hình OSI?', 'Tầng 2', 'Tầng 3', 'Tầng 4', 'Tầng 7', 'C', 'easy', 'network'),
 (2,  'Cổng mặc định của HTTP là?', '21', '80', '443', '8080', 'B', 'easy', 'network'),
 (5,  'Giao thức nào không hướng kết nối?', 'TCP', 'UDP', 'FTP', 'SMTP', 'B', 'easy', 'network'),
@@ -31,7 +23,7 @@ INSERT OR IGNORE INTO questions (id, content, option_a, option_b, option_c, opti
 (21, 'Giao thức nào đảm bảo dữ liệu đến đích đúng thứ tự?', 'UDP', 'IP', 'TCP', 'ICMP', 'C', 'easy', 'tcp'),
 (22, 'Số hiệu cổng (port number) có độ dài bao nhiêu bit?', '8', '32', '48', '16', 'D', 'easy', 'network'),
 
--- --------------------------- MEDIUM ---------------------------
+-- Medium
 (3,  'Hàm nào dùng để chuyển số nguyên 32 bit sang thứ tự byte mạng?', 'htons', 'ntohl', 'htonl', 'inet_pton', 'C', 'medium', 'socket'),
 (4,  'Hàm accept() trả về giá trị gì khi thành công?', 'Địa chỉ IP client', 'Socket descriptor mới', 'Số byte nhận', '0', 'B', 'medium', 'socket'),
 (23, 'Bắt tay 3 bước (three-way handshake) của TCP gồm các gói tin theo thứ tự nào?', 'SYN, ACK, FIN', 'SYN, SYN-ACK, ACK', 'ACK, SYN, SYN-ACK', 'SYN, FIN, ACK', 'B', 'medium', 'tcp'),
@@ -60,7 +52,7 @@ INSERT OR IGNORE INTO questions (id, content, option_a, option_b, option_c, opti
 (46, 'Ghi vào socket TCP mà đầu bên kia đã đóng có thể sinh ra tín hiệu nào?', 'SIGPIPE', 'SIGSEGV', 'SIGINT', 'SIGCHLD', 'A', 'medium', 'socket'),
 (47, 'Hàm getaddrinfo() dùng để làm gì?', 'Phân giải tên máy/dịch vụ thành danh sách địa chỉ socket', 'Lấy địa chỉ MAC', 'Đọc bảng định tuyến', 'Lấy thời gian hệ thống', 'A', 'medium', 'socket'),
 
--- ---------------------------- HARD ----------------------------
+-- Hard
 (48, 'Thuật toán Nagle trong TCP có tác dụng gì và tùy chọn nào dùng để tắt nó?', 'Mã hóa dữ liệu; SO_SECURE', 'Tăng cửa sổ nhận; SO_RCVBUF', 'Gộp các gói nhỏ để giảm số segment; TCP_NODELAY', 'Giữ kết nối sống; SO_KEEPALIVE', 'C', 'hard', 'tcp'),
 (49, 'Cửa sổ trượt (sliding window) của TCP chủ yếu phục vụ mục đích gì?', 'Mã hóa dữ liệu', 'Phân giải địa chỉ', 'Định tuyến gói tin', 'Điều khiển luồng (flow control)', 'D', 'hard', 'tcp'),
 (50, 'Với socket non-blocking, gọi recv() khi chưa có dữ liệu sẽ xảy ra điều gì?', 'Trả về -1 và errno là EAGAIN/EWOULDBLOCK', 'Trả về 0', 'Chặn cho đến khi có dữ liệu', 'Socket bị đóng', 'A', 'hard', 'io'),

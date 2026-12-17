@@ -1,12 +1,7 @@
-/**
- * @file    db.c
- * @brief   Cài đặt lớp kết nối CSDL SQLite (xem db.h).
- */
 #include "db.h"
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Handle kết nối duy nhất của tiến trình (mô hình singleton) */
 static sqlite3 *g_db = NULL;
 static pthread_mutex_t g_db_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -36,8 +31,7 @@ int db_connect(const char *path){
         return -1;
     }
 
-    /* SQLite mặc định tắt kiểm tra khóa ngoại; bật cho từng kết nối.
-       busy_timeout: chờ tối đa 3000 ms khi CSDL đang bị khóa ghi. */
+    // SQLite mặc định tắt kiểm tra khóa ngoại
     sqlite3_exec(g_db, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL);
     sqlite3_busy_timeout(g_db, 3000);
     db_unlock();
@@ -66,7 +60,6 @@ int db_exec_file(const char *sql_path){
         return -1;
     }
 
-    /* Xác định kích thước file để cấp phát bộ đệm một lần */
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     rewind(f);
@@ -84,7 +77,6 @@ int db_exec_file(const char *sql_path){
     sql[got] = '\0';
     fclose(f);
 
-    /* sqlite3_exec thực thi tuần tự mọi câu lệnh phân tách bởi ';' */
     char *err = NULL;
     db_lock();
     if(!g_db){
