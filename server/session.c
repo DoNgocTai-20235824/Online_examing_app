@@ -1,253 +1,146 @@
 #include "session.h"
 #include "message.h"
 #include "status.h"
+#include <arpa/inet.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <arpa/inet.h>
 
-// Bảng phiên dùng chung: mỗi ô là một client đang kết nối (NULL = ô trống)
-static ClientSession* g_sessions[MAX_CLIENTS];
-static pthread_mutex_t session_table_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t session_table_changed = PTHREAD_COND_INITIALIZER;
-static int g_sessions_shutting_down;
+static ClientSession *g_sessions[MAX_CLIENTS];
+static int g_session_count;
+static int g_shutting_down;
+static pthread_mutex_t g_table_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_table_changed = PTHREAD_COND_INITIALIZER;
 
-ClientSession* session_create(int sockfd){
-    ClientSession* session = (ClientSession*) malloc(sizeof(ClientSession));
+ClientSession *session_alloc(int sockfd){
+    ClientSession *session = calloc(1, sizeof(*session));
     if(!session) return NULL;
-
     session->sockfd = sockfd;
     session->user_id = -1;
     session->current_room_id = -1;
-    memset(session->username, 0, sizeof(session->username));
-    snprintf(session->ip, sizeof(session->ip), "-");
-    session->is_authencated = 0;
-    session->send_refs = 0;
     session->handler_tid = pthread_self();
-    session->last_status = -1;
-    session->log_room_id = -1;
-    memset(&session->practice, 0, sizeof(session->practice));
+    pthread_mutex_init(&session->send_lock, NULL);
 
-    // 1. Khởi tạo Mutex cho khóa gửi (send_lock)
-    if(pthread_mutex_init(&session->send_lock, NULL) != 0){
-        perror("pthread_mutex_init() failed for send_lock!\n");
-        free(session);
-        return NULL;
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    if(getpeername(sockfd, (struct sockaddr *)&addr, &len) == 0 && addr.sin_family == AF_INET)
+        inet_ntop(AF_INET, &addr.sin_addr, session->ip, sizeof(session->ip));
+
+    pthread_mutex_lock(&g_table_lock);
+    for(int i = 0; i < MAX_CLIENTS && !g_shutting_down; i++){
+        if(!g_sessions[i]){
+            g_sessions[i] = session;
+            g_session_count++;
+            pthread_mutex_unlock(&g_table_lock);
+            return session;
+        }
     }
-    return session;
+    pthread_mutex_unlock(&g_table_lock);
+
+    pthread_mutex_destroy(&session->send_lock);
+    free(session);
+    return NULL;
 }
 
-void session_destroy(ClientSession* session){
-    if(!session) return;
+void session_free(ClientSession *session){
+    pthread_mutex_lock(&g_table_lock);
+    while(session->send_refs > 0)           // Luồng khác đang gửi: chưa được giải phóng
+        pthread_cond_wait(&g_table_changed, &g_table_lock);
+    for(int i = 0; i < MAX_CLIENTS; i++)
+        if(g_sessions[i] == session) g_sessions[i] = NULL;
+    g_session_count--;
+    pthread_cond_broadcast(&g_table_changed);
+    pthread_mutex_unlock(&g_table_lock);
 
-    // 2. Hủy Mutex trước khi free toàn bộ nhớ
     pthread_mutex_destroy(&session->send_lock);
     free(session);
 }
 
-/*
- * Lấy mã trạng thái từ payload phản hồi dạng "<mã>|<thông báo>".
- * Payload không có mã ở đầu (vd "PONG") -> ST_OK, riêng OP_ERROR -> ST_UNKNOWN_ERROR.
- */
-static int status_from_payload(uint16_t opcode, const void* payload, uint32_t payload_len){
-    const char* p = (const char*)payload;
-    int code = 0;
-    uint32_t i = 0;
-    while(p && i < payload_len && i < 4 && p[i] >= '0' && p[i] <= '9'){
-        code = code * 10 + (p[i] - '0');
-        i++;
-    }
-    if(i > 0 && (i == payload_len || p[i] == '|' || p[i] == '\0'))
-        return code;
-    return opcode == OP_ERROR ? ST_UNKNOWN_ERROR : ST_OK;
-}
-
-ssize_t reply(ClientSession* session, uint16_t opcode, const void* payload, uint32_t payload_len){
-    if(!session || session->sockfd < 0) return -1;
-    // Chỉ ghi nhận kết quả khi chính thread phục vụ phiên trả lời request của nó
-    // (tin nhắn do thread khác đẩy tới, vd broadcast trong phòng, không tính)
+ssize_t reply(ClientSession *session, uint16_t opcode, const char *text){
+    // Ghi nhận mã kết quả để log; tin do luồng khác đẩy tới thì không tính
     if(pthread_equal(pthread_self(), session->handler_tid))
-        session->last_status = status_from_payload(opcode, payload, payload_len);
-    // 3. Khóa mutex: Đảm bảo chỉ 1 luồng được ghi vào socket tại một thời điểm
+        session->last_status = isdigit((unsigned char)text[0]) ? atoi(text) : ST_OK;
+
     pthread_mutex_lock(&session->send_lock);
-    // 4. Gửi dữ liệu nguyên vẹn qua hàm send_msg
-    ssize_t ret = send_msg(session->sockfd, opcode, payload, payload_len);
-    // 5. Mở khóa mutex: Cho phép các luồng khác tiếp tục gửi
+    ssize_t sent = send_msg(session->sockfd, opcode, text, (uint32_t)strlen(text));
+    if(sent < 0) shutdown(session->sockfd, SHUT_RDWR);  // Có thể đã gửi dở: bỏ kết nối
     pthread_mutex_unlock(&session->send_lock);
-    return ret;
+    return sent;
 }
 
-ssize_t session_reply_by_username(const char *username, uint16_t opcode,
-                                  const void *payload, uint32_t payload_len){
-    if(!username || username[0] == '\0') return -1;
-
-    pthread_mutex_lock(&session_table_lock);
-    ClientSession *target = NULL;
-    for(int i = 0; i < MAX_CLIENTS; i++){
-        ClientSession *session = g_sessions[i];
-        if(session && session->is_authencated &&
-           strcmp(session->username, username) == 0){
-            session->send_refs++;
-            target = session;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&session_table_lock);
-    if(!target) return -1;
-
-    ssize_t result = reply(target, opcode, payload, payload_len);
-
-    pthread_mutex_lock(&session_table_lock);
-    target->send_refs--;
-    pthread_cond_broadcast(&session_table_changed);
-    pthread_mutex_unlock(&session_table_lock);
-    return result;
+ssize_t reply_status(ClientSession *session, uint16_t opcode, int code, const char *text){
+    char buf[160];
+    snprintf(buf, sizeof(buf), "%d|%s", code, text);
+    return reply(session, opcode, buf);
 }
 
-/* ------------------------------------------------------------------
- * Bảng phiên
- * ------------------------------------------------------------------ */
-
-ClientSession* session_alloc(int sockfd){
-    ClientSession* session = session_create(sockfd);
-    if(!session) return NULL;
-
-    // Lấy IP client từ socket (phục vụ ghi log)
-    struct sockaddr_in addr;
-    socklen_t len = sizeof(addr);
-    if(getpeername(sockfd, (struct sockaddr*)&addr, &len) == 0)
-        inet_ntop(AF_INET, &addr.sin_addr, session->ip, sizeof(session->ip));
-
-    // Tìm ô trống trong bảng và đặt phiên vào
-    pthread_mutex_lock(&session_table_lock);
-    if(g_sessions_shutting_down){
-        pthread_mutex_unlock(&session_table_lock);
-        session_destroy(session);
-        return NULL;
-    }
+/* Gọi khi đang giữ g_table_lock */
+static ClientSession *find_logged_in(const char *username){
     for(int i = 0; i < MAX_CLIENTS; i++){
-        if(g_sessions[i] == NULL){
-            g_sessions[i] = session;
-            pthread_mutex_unlock(&session_table_lock);
-            return session;
-        }
+        ClientSession *s = g_sessions[i];
+        if(s && s->is_authenticated && strcmp(s->username, username) == 0) return s;
     }
-    pthread_mutex_unlock(&session_table_lock);
-
-    // Bảng đầy: hủy phiên vừa tạo
-    fprintf(stderr, "[SESSION] Bang phien da day (%d), tu choi socket_fd = %d\n", MAX_CLIENTS, sockfd);
-    session_destroy(session);
     return NULL;
 }
 
-void session_free(ClientSession* session){
-    if(!session) return;
+ssize_t session_reply_by_username(const char *username, uint16_t opcode, const char *text){
+    // Tăng send_refs để phiên không bị giải phóng trong lúc gửi
+    pthread_mutex_lock(&g_table_lock);
+    ClientSession *target = find_logged_in(username);
+    if(target) target->send_refs++;
+    pthread_mutex_unlock(&g_table_lock);
+    if(!target) return -1;
 
-    // Client ngắt kết nối khi đang đăng nhập -> giải phóng tài khoản
-    // để có thể đăng nhập lại ở nơi khác
-    if(session->is_authencated)
-        printf("[SESSION] %s user=%s ngat ket noi -> giai phong phien\n",
-               session->ip, session->username);
+    ssize_t sent = reply(target, opcode, text);
 
-    pthread_mutex_lock(&session_table_lock);
-    while(session->send_refs > 0)
-        pthread_cond_wait(&session_table_changed, &session_table_lock);
+    pthread_mutex_lock(&g_table_lock);
+    target->send_refs--;
+    pthread_cond_broadcast(&g_table_changed);
+    pthread_mutex_unlock(&g_table_lock);
+    return sent;
+}
 
-    // Chỉ gỡ phiên sau khi không còn broadcast nào đang dùng nó.
-    for(int i = 0; i < MAX_CLIENTS; i++){
-        if(g_sessions[i] == session){
-            g_sessions[i] = NULL;
-            pthread_cond_broadcast(&session_table_changed);
-            break;
-        }
+int session_login(ClientSession *session, int user_id, const char *username){
+    // Kiểm tra và gán trong cùng một lần khóa để hai nơi không cùng đăng nhập được
+    pthread_mutex_lock(&g_table_lock);
+    int available = find_logged_in(username) == NULL;
+    if(available){
+        session->user_id = user_id;
+        snprintf(session->username, sizeof(session->username), "%s", username);
+        session->is_authenticated = 1;
     }
-    pthread_mutex_unlock(&session_table_lock);
+    pthread_mutex_unlock(&g_table_lock);
+    return available ? 0 : -1;
+}
 
-    session_destroy(session);
+void session_logout(ClientSession *session){
+    pthread_mutex_lock(&g_table_lock);
+    session->is_authenticated = 0;
+    session->user_id = -1;
+    session->username[0] = '\0';
+    session->current_room_id = -1;
+    memset(&session->practice, 0, sizeof(session->practice));
+    pthread_mutex_unlock(&g_table_lock);
+}
+
+int check_permission(const ClientSession *session, uint16_t opcode){
+    if(opcode == OP_REGISTER || opcode == OP_LOGIN || opcode == OP_PING) return ST_OK;
+    return session->is_authenticated ? ST_OK : ST_NOT_LOGGED_IN;
 }
 
 void session_shutdown_all(void){
-    pthread_mutex_lock(&session_table_lock);
-    g_sessions_shutting_down = 1;
-    for(int i = 0; i < MAX_CLIENTS; i++){
-        ClientSession *session = g_sessions[i];
-        if(session && session->sockfd >= 0)
-            shutdown(session->sockfd, SHUT_RDWR);
-    }
-    pthread_mutex_unlock(&session_table_lock);
+    pthread_mutex_lock(&g_table_lock);
+    g_shutting_down = 1;
+    for(int i = 0; i < MAX_CLIENTS; i++)
+        if(g_sessions[i]) shutdown(g_sessions[i]->sockfd, SHUT_RDWR);
+    pthread_mutex_unlock(&g_table_lock);
 }
 
 void session_wait_all_closed(void){
-    pthread_mutex_lock(&session_table_lock);
-    for(;;){
-        int any_sessions = 0;
-        for(int i = 0; i < MAX_CLIENTS; i++){
-            if(g_sessions[i]){
-                any_sessions = 1;
-                break;
-            }
-        }
-        if(!any_sessions) break;
-        pthread_cond_wait(&session_table_changed, &session_table_lock);
-    }
-    pthread_mutex_unlock(&session_table_lock);
-}
-
-int session_login(ClientSession* session, int user_id, const char* username){
-    if(!session || !username) return -1;
-
-    pthread_mutex_lock(&session_table_lock);
-    // 1. Có phiên KHÁC đang đăng nhập bằng username này không?
-    for(int i = 0; i < MAX_CLIENTS; i++){
-        ClientSession* s = g_sessions[i];
-        if(s && s != session && s->is_authencated && strcmp(s->username, username) == 0){
-            pthread_mutex_unlock(&session_table_lock);
-            return -1;
-        }
-    }
-    // 2. Chưa có -> gán thông tin đăng nhập (vẫn đang giữ khóa)
-    session->user_id = user_id;
-    snprintf(session->username, sizeof(session->username), "%s", username);
-    session->is_authencated = 1;
-    pthread_mutex_unlock(&session_table_lock);
-    return 0;
-}
-
-void session_logout(ClientSession* session){
-    if(!session) return;
-
-    pthread_mutex_lock(&session_table_lock);
-    session->is_authencated = 0;
-    session->user_id = -1;
-    memset(session->username, 0, sizeof(session->username));
-    // Rời phòng: khi có module phòng thi (tuần 3-4) sẽ gọi hàm rời phòng
-    // (chỉ khi phòng còn WAITING) trước khi đặt lại current_room_id.
-    session->current_room_id = -1;
-    // Hủy lượt luyện tập dở dang để người đăng nhập sau không nộp thay được
-    memset(&session->practice, 0, sizeof(session->practice));
-    pthread_mutex_unlock(&session_table_lock);
-}
-
-int session_count(void){
-    int n = 0;
-    pthread_mutex_lock(&session_table_lock);
-    for(int i = 0; i < MAX_CLIENTS; i++)
-        if(g_sessions[i]) n++;
-    pthread_mutex_unlock(&session_table_lock);
-    return n;
-}
-
-int check_permission(ClientSession* session, uint16_t opcode){
-    if(!session) return 204;
-
-    // 1. Các lệnh công khai cho phép gọi khi chưa đăng nhập
-    if(opcode == OP_REGISTER || opcode == OP_LOGIN || opcode == OP_PING){
-        return 100;
-    }
-    // 2. Yêu cầu đăng nhập nhưng cố tình gọi các chức năng khác -> Từ chối (204)
-    if(!session->is_authencated){
-        return 204;
-    }
-    return 100;
+    pthread_mutex_lock(&g_table_lock);
+    while(g_session_count > 0)
+        pthread_cond_wait(&g_table_changed, &g_table_lock);
+    pthread_mutex_unlock(&g_table_lock);
 }

@@ -1,46 +1,34 @@
 #include "framing.h"
-#include <unistd.h>
 #include <errno.h>
+#include <unistd.h>
 
-ssize_t readn(int fd, void* vptr, size_t n){
-    size_t nleft = n;
-    ssize_t nread;
-    char* ptr = (char*) vptr;
-
-    while(nleft > 0){
-        if((nread = read(fd, ptr, nleft)) < 0){
-            if(errno == EINTR){
-                nread = 0;
-            }
-            else{
-                return -1;
-            }
+ssize_t readn(int fd, void *buf, size_t n){
+    char *p = buf;
+    size_t left = n;
+    while(left > 0){
+        ssize_t got = read(fd, p, left);
+        if(got < 0){
+            if(errno == EINTR) continue;    // Bị tín hiệu ngắt: đọc lại
+            return -1;
         }
-        else if(nread == 0){
-            break;
-        }
-        nleft -= nread;
-        ptr += nread;
+        if(got == 0) break;
+        p += got;
+        left -= (size_t)got;
     }
-    return (n - nleft);
+    return (ssize_t)(n - left);
 }
 
-ssize_t writen(int fd, const void* vptr, size_t n){
-    size_t nleft = n;
-    ssize_t nwritten;
-    const char* ptr = (char*) vptr;
-
-    while(nleft > 0){
-        if((nwritten = write(fd, ptr, nleft)) <= 0){
-            if(nwritten < 0 && errno == EINTR){
-                nwritten = 0;
-            }
-            else{
-                return -1;
-            }
+ssize_t writen(int fd, const void *buf, size_t n){
+    const char *p = buf;
+    size_t left = n;
+    while(left > 0){
+        ssize_t sent = write(fd, p, left);
+        if(sent < 0){
+            if(errno == EINTR) continue;
+            return -1;
         }
-        nleft -= nwritten;
-        ptr += nwritten;
+        p += sent;
+        left -= (size_t)sent;
     }
-    return n;
+    return (ssize_t)n;
 }

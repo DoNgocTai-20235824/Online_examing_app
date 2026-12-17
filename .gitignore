@@ -1,5 +1,6 @@
-*.o
+build/
 server_app
 client_app
 database/*.db
+database/*.db-journal
 server.log
