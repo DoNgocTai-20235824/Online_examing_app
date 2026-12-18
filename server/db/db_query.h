@@ -58,6 +58,9 @@ typedef struct {
 int db_finish_room(int room_id, const ExamScore *scores, int count, int total,
                    long submit_time);
 
+/* Kết thúc các phòng đang thi dở từ lần chạy trước, gọi khi khởi động. @return Số phòng; -1 nếu lỗi */
+int db_finish_interrupted_rooms(void);
+
 /* Mỗi dòng "id|tên|môn|chủ phòng|số người|FINISHED\n", mới nhất trước. @return Số dòng; -1 nếu lỗi */
 int db_list_finished_rooms(char *out, size_t cap, size_t *len);
 

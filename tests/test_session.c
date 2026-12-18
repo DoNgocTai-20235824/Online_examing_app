@@ -27,10 +27,14 @@ static void test_login(void){
     for(int i = 0; i < 3; i++) CHECK(check_permission(a.session, open_ops[i]) == ST_OK);
     for(size_t i = 0; i < closed_count; i++) CHECK(check_permission(a.session, closed_ops[i]) == ST_NOT_LOGGED_IN);
 
-    /* Một tài khoản chỉ đăng nhập ở một nơi */
-    CHECK(session_login(a.session, 1, "alice") == 0);
-    CHECK(session_login(b.session, 1, "alice") == -1);
-    CHECK(!b.session->is_authenticated);
+    /* Một tài khoản chỉ đăng nhập ở một nơi: phiên mới thay và ngắt phiên cũ */
+    char byte;
+    Peer old = peer_open();
+    CHECK(session_login(old.session, 1, "alice") == 0);
+    CHECK(session_login(a.session, 1, "alice") == 1);
+    CHECK(!old.session->is_authenticated && a.session->is_authenticated);
+    CHECK(read(old.fd, &byte, 1) == 0);
+    peer_close(&old);
     for(size_t i = 0; i < closed_count; i++) CHECK(check_permission(a.session, closed_ops[i]) == ST_OK);
 
     /* Nhiều luồng cùng gửi: các gói không bị trộn vào nhau */

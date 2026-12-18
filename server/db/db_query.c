@@ -258,6 +258,14 @@ int db_finish_room(int room_id, const ExamScore *scores, int count, int total,
     return ok ? ST_OK : ST_UNKNOWN_ERROR;
 }
 
+int db_finish_interrupted_rooms(void){
+    db_lock();
+    int n = run_sql("UPDATE rooms SET status = 'finished' WHERE status = 'running';")
+            ? sqlite3_changes(db_handle()) : -1;
+    db_unlock();
+    return n;
+}
+
 int db_list_finished_rooms(char *out, size_t cap, size_t *len){
     db_lock();
     sqlite3_stmt *st = prepare(

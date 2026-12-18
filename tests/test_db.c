@@ -229,6 +229,15 @@ static void test_rooms(int alice_id){
     len = 0;
     CHECK(db_list_finished_rooms(buf, sizeof(buf), &len) == 2);
     CHECK(strstr(buf, "|Phòng CSDL|Cơ sở dữ liệu|alice|0|FINISHED\n") != NULL);
+
+    /* Khởi động lại: chỉ phòng đang thi dở bị kết thúc, phòng chờ giữ nguyên */
+    int running, waiting;
+    CHECK(db_create_room("Thi dở", alice_id, 3, 60, ANY_SUBJECT, &running) == ST_OK);
+    CHECK(db_create_room("Chờ", alice_id, 3, 60, ANY_SUBJECT, &waiting) == ST_OK);
+    CHECK(db_set_room_status(running, "running") == ST_OK);
+    CHECK(db_finish_interrupted_rooms() == 1 && db_finish_interrupted_rooms() == 0);
+    CHECK(db_check_room_finished(running) == ST_OK);
+    CHECK(db_check_room_finished(waiting) == ST_ROOM_BAD_STATE);
 }
 
 int main(void){
