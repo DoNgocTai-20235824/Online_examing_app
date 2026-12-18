@@ -41,6 +41,9 @@ Server tự tạo CSDL `database/exam.db` trong lần chạy đầu và ghi nh�
   cho từng người. Điểm tự hiện trên menu, không cần nhấn Enter. Nếu đang thi ở phòng khác,
   client giữ thông báo đến khi bạn quay lại menu.
 - **Mất kết nối khi đang thi:** đăng nhập lại và chọn mục 8 để làm tiếp, giờ thi không được cộng thêm.
+  Nếu phiên cũ chưa đóng, phiên mới sẽ thay phiên cũ nên không phải chờ.
+- **Server dừng giữa giờ thi:** khi chạy lại, phòng đang thi được chuyển sang "Đã kết thúc" để xem điểm
+  của những người đã nộp. Bài chưa nộp không được khôi phục.
 ## Thiết kế
 
 ```

@@ -5,6 +5,7 @@
 #include "text.h"
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/types.h>
 #include <time.h>
 
@@ -21,7 +22,7 @@ typedef struct {
 typedef struct {
     int  sockfd;
     char ip[INET_ADDRSTRLEN];
-    int  is_authenticated;
+    atomic_int is_authenticated;            // Luồng khác có thể xóa khi phiên bị thay
     int  user_id;
     char username[USERNAME_MAX_LEN + 1];
     int  current_room_id;                   // -1 nếu không ở phòng nào
@@ -48,7 +49,7 @@ ssize_t reply_status(ClientSession *session, uint16_t opcode, int code, const ch
 /* @return -1 nếu người đó không trực tuyến */
 ssize_t session_reply_by_username(const char *username, uint16_t opcode, const char *text);
 
-/* @return -1 nếu tài khoản đang đăng nhập ở nơi khác */
+/* Nếu tài khoản còn phiên cũ thì ngắt phiên đó. @return 1 nếu đã thay phiên cũ; 0 nếu không */
 int session_login(ClientSession *session, int user_id, const char *username);
 
 void session_logout(ClientSession *session);

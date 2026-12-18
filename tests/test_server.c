@@ -98,6 +98,31 @@ static void test_tcp_server(void){
     CHECK_STR(request(fd, OP_LOGIN, "owner|123"), "100|Login OK");
     CHECK_STR(request(fd, OP_LIST_ROOMS, ""), "100|1\n1|Hết giờ|Ngẫu nhiên|owner|2|FINISHED\n");
     CHECK(STARTS_WITH(request(fd, OP_VIEW_RESULT, "1"), "100|2\nguest|2|3|"));
+
+    /* Phiên cũ chưa đóng: đăng nhập lại được ngay và làm tiếp bài đang thi */
+    int stale = login(port, "guest");
+    CHECK_STR(request(fd, OP_CREATE_ROOM, "Thi dở|3|600"), "100|Room created|2");
+    CHECK_STR(request(stale, OP_JOIN_ROOM, "2"), "100|Joined room");
+    CHECK_STR(request(fd, OP_START_EXAM, ""), "100|Exam started");
+    CHECK(STARTS_WITH(read_reply(stale, NULL), "100|3|600|2\n"));
+    CHECK_STR(request(stale, OP_SAVE_ANSWERS, "BB-"), "100|Saved");
+    guest = connect_to(port);
+    CHECK_STR(request(guest, OP_LOGIN, "guest|123"), "100|Login OK");
+    CHECK(read(stale, &byte, 1) == 0);
+    close(stale);
+    CHECK(strstr(request(guest, OP_RESUME_EXAM, ""), "|2|BB-\n") != NULL);
+    CHECK_STR(request(guest, OP_SUBMIT_EXAM, "BBB"), "100|Submitted");
+
+    /* Server chết giữa giờ thi: khởi động lại vẫn xem được điểm người đã nộp */
+    CHECK(kill(pid, SIGKILL) == 0 && waitpid(pid, NULL, 0) == pid);
+    close(guest);
+    close(fd);
+    pid = start_server(port, "90");
+    fd = connect_to(port);
+    CHECK_STR(request(fd, OP_LOGIN, "owner|123"), "100|Login OK");
+    CHECK(STARTS_WITH(request(fd, OP_LIST_ROOMS, ""), "100|2\n2|Thi dở|Ngẫu nhiên|owner|1|FINISHED\n"));
+    CHECK(STARTS_WITH(request(fd, OP_VIEW_RESULT, "2"), "100|1\nguest|3|3|"));
+    CHECK(strstr(read_file("server.log"), "event=INTERRUPTED_ROOMS") != NULL);
     CHECK(stop_server(pid) == 0);
     close(alive);
     close(owner);

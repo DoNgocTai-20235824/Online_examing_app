@@ -102,16 +102,18 @@ ssize_t session_reply_by_username(const char *username, uint16_t opcode, const c
 }
 
 int session_login(ClientSession *session, int user_id, const char *username){
-    // Kiểm tra và gán trong cùng một lần khóa để hai nơi không cùng đăng nhập được
+    // Thay phiên trong cùng một lần khóa để hai nơi không cùng đăng nhập được
     pthread_mutex_lock(&g_table_lock);
-    int available = find_logged_in(username) == NULL;
-    if(available){
-        session->user_id = user_id;
-        snprintf(session->username, sizeof(session->username), "%s", username);
-        session->is_authenticated = 1;
+    ClientSession *old = find_logged_in(username);
+    if(old){
+        old->is_authenticated = 0;
+        shutdown(old->sockfd, SHUT_RDWR);   // Luồng cũ thoát khỏi recv rồi tự đóng socket
     }
+    session->user_id = user_id;
+    snprintf(session->username, sizeof(session->username), "%s", username);
+    session->is_authenticated = 1;
     pthread_mutex_unlock(&g_table_lock);
-    return available ? 0 : -1;
+    return old != NULL;
 }
 
 void session_logout(ClientSession *session){

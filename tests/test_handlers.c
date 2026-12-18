@@ -39,7 +39,8 @@ static void test_account(void){
     CHECK(STARTS_WITH(ask(&a, OP_LOGIN, "nobody|x"), "202|"));
     CHECK_STR(ask(&a, OP_LOGIN, "alice|a|b"), "100|Login OK");
     CHECK(STARTS_WITH(ask(&a, OP_LOGIN, "alice|a|b"), "203|"));
-    CHECK(STARTS_WITH(ask(&b, OP_LOGIN, "alice|a|b"), "203|"));
+    CHECK(STARTS_WITH(ask(&b, OP_LOGIN, "alice|sai"), "202|"));
+    CHECK(a.session->is_authenticated);         // Sai mật khẩu thì không ngắt được phiên cũ
     CHECK_STR(ask(&a, 777, ""), "200|Unknown opcode");
     CHECK_STR(ask(&a, OP_LOGOUT, ""), "100|Bye");
     CHECK(STARTS_WITH(ask(&a, OP_LIST_ROOMS, ""), "204|"));
@@ -59,6 +60,23 @@ static void test_account(void){
     CHECK_STR(ask(&b, OP_LOGIN, "alice|c|d"), "100|Login OK");
     peer_close(&a);
     peer_close(&b);
+}
+
+/* Thí sinh mất mạng ở phòng chờ, đăng nhập lại khi phiên cũ chưa đóng: vào lại phòng được */
+static void test_replace_session(void){
+    char byte, room[16];
+    Peer owner = logged_in("chu_cho"), old = logged_in("khach_cho"), again = peer_open();
+    const char *created = ask(&owner, OP_CREATE_ROOM, "Phòng chờ|1|30");
+    CHECK(STARTS_WITH(created, "100|Room created|"));
+    snprintf(room, sizeof(room), "%s", strrchr(created, '|') + 1);
+    CHECK_STR(ask(&old, OP_JOIN_ROOM, room), "100|Joined room");
+    CHECK_STR(ask(&again, OP_LOGIN, "khach_cho|123"), "100|Login OK");
+    CHECK(read(old.fd, &byte, 1) == 0);
+    CHECK_STR(ask(&again, OP_JOIN_ROOM, room), "100|Joined room");
+    CHECK_STR(ask(&owner, OP_LEAVE_ROOM, ""), "100|Room cancelled");
+    peer_close(&old);
+    peer_close(&again);
+    peer_close(&owner);
 }
 
 static void test_grading(void){
@@ -305,6 +323,7 @@ int main(void){
     test_exam_flow();
     test_leave_cancel_resume();
     test_subjects();
+    test_replace_session();
     test_database_lost();
     TEST_PASS();
     return 0;

@@ -1,4 +1,5 @@
 #include "db/db.h"
+#include "db/db_query.h"
 #include "handlers.h"
 #include "logger.h"
 #include "message.h"
@@ -43,7 +44,8 @@ static void *client_thread(void *arg){
     if(errno == EAGAIN || errno == EWOULDBLOCK)
         log_event("CLIENT_TIMEOUT", -1, session->username, NULL);
 
-    room_leave(session);
+    // Phiên đã bị thay thì không được đụng tới phòng của phiên mới
+    if(session->is_authenticated) room_leave(session);
     session_free(session);          // Gỡ khỏi bảng trước khi đóng để không ai gửi nhầm socket
     close(connfd);
     return NULL;
@@ -118,6 +120,13 @@ int main(int argc, char *argv[]){
         return 1;
     }
     logger_init(LOG_DEFAULT_PATH);
+    // Chỉ làm khi đã giữ được cổng, để không đóng phòng của server khác đang chạy
+    int interrupted = db_finish_interrupted_rooms();
+    if(interrupted != 0){
+        char detail[32];
+        snprintf(detail, sizeof(detail), "count=%d", interrupted);
+        log_event("INTERRUPTED_ROOMS", -1, NULL, detail);
+    }
     printf("[SERVER] Dang lang nghe cong %d (Ctrl+C de dung)\n", port);
     fflush(stdout);
 

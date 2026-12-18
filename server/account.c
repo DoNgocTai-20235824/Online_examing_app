@@ -1,5 +1,7 @@
 #include "account.h"
 #include "db/db_query.h"
+#include "logger.h"
+#include "room.h"
 #include "status.h"
 #include <string.h>
 
@@ -50,10 +52,13 @@ void handle_login(ClientSession *s, const char *payload){
         reply_status(s, OP_LOGIN, code, "Wrong username or password");
     else if(code != ST_OK)
         reply_status(s, OP_LOGIN, code, "Server error");
-    else if(session_login(s, user_id, username) != 0)
-        reply_status(s, OP_LOGIN, ST_ALREADY_LOGGED, "Account is logged in elsewhere");
-    else
+    else {
+        if(session_login(s, user_id, username)){
+            room_leave(s);          // Rời phòng chờ như khi mất kết nối, để vào lại được
+            log_event("SESSION_REPLACED", -1, username, NULL);
+        }
         reply_status(s, OP_LOGIN, ST_OK, "Login OK");
+    }
 }
 
 void handle_logout(ClientSession *s){
