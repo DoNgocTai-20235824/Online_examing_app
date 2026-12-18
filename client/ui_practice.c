@@ -61,7 +61,7 @@ int ui_practice(void){
     ExamQuestion questions[MAX_PRACTICE_QUESTIONS];
     int duration;
     char answers[MAX_PRACTICE_QUESTIONS + 1];
-    int n = exam_parse_questions(resp, questions, MAX_PRACTICE_QUESTIONS, &duration, answers);
+    int n = exam_parse_questions(resp, questions, MAX_PRACTICE_QUESTIONS, &duration, answers, NULL);
     if(n != count){
         term_error("Đề nhận từ server không hợp lệ.");
         return UI_OK;

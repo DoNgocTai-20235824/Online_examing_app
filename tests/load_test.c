@@ -105,7 +105,7 @@ static void *client_thread(void *arg){
         send_msg(fd, OP_START_EXAM, "", 0);
         receive(c, fd, OP_START_EXAM, "100|");
     }
-    snprintf(expected, sizeof(expected), "100|%d|%d\n", QUESTIONS, MIN_EXAM_SECONDS);
+    snprintf(expected, sizeof(expected), "100|%d|%d|%d\n", QUESTIONS, MIN_EXAM_SECONDS, g_room_ids[room]);
     receive(c, fd, OP_EXAM_QUESTION, expected);
     c->ms[EXAM] = now_ms() - g_started[room];
 

@@ -37,7 +37,9 @@ Server tự tạo CSDL `database/exam.db` trong lần chạy đầu và ghi nh�
 - **Luyện tập:** chọn môn, số câu và độ khó. Nộp xong xem ngay số câu đúng và đáp án.
 - **Thi theo phòng:** chủ phòng đặt môn, số câu , thời gian  và quyết định lúc bắt đầu.
   Cả phòng nhận cùng một đề. Chỉ vào được phòng chưa bắt đầu.
-- **Nộp bài:** có thể nộp sớm. Hết giờ, server tự thu bài đã lưu rồi gửi số câu đúng cho từng người.
+- Sau khi **nộp bài sớm**, client tự quay về menu. Khi hết giờ, server thu các bài chưa nộp và gửi điểm
+  cho từng người. Điểm tự hiện trên menu, không cần nhấn Enter. Nếu đang thi ở phòng khác,
+  client giữ thông báo đến khi bạn quay lại menu.
 - **Mất kết nối khi đang thi:** đăng nhập lại và chọn mục 8 để làm tiếp, giờ thi không được cộng thêm.
 ## Thiết kế
 
@@ -78,15 +80,17 @@ Các trường cách nhau bằng `|`. Server trả lời bằng cùng mã lệnh
 | 11 | VIEW_RESULT | `mã phòng` | bảng điểm của phòng |
 | 12 | CHANGE_PASSWORD | mật khẩu cũ, xuống dòng, mật khẩu mới | `100\|Password changed` |
 | 13 | LEAVE_ROOM | | rời phòng, hoặc hủy phòng nếu là chủ phòng |
-| 14 | RESUME_EXAM | | đề đang làm, bài đã lưu và thời gian còn lại |
+| 14 | RESUME_EXAM | | `100\|số câu\|giây còn lại\|mã phòng\|bản nháp` rồi các dòng câu hỏi |
 | 15 | SAVE_ANSWERS | `AB-D` | `100\|Saved` |
 | 16 | LIST_SUBJECTS | | danh sách môn học |
-| 20 | EXAM_QUESTION | | server tự gửi đề khi bắt đầu thi |
+| 20 | EXAM_QUESTION | | server gửi `100\|số câu\|số giây\|mã phòng` rồi các dòng câu hỏi |
 | 21 | EXAM_RESULT | | server tự gửi `100\|đúng\|tổng\|mã phòng` khi hết giờ |
 | 22 | ROOM_CANCELLED | | server tự gửi khi phòng bị hủy |
 | 99 | ERROR | | mã lệnh không tồn tại |
 | 100 | PING | | mã 101 (PONG), giữ kết nối |
 
+Client đối chiếu mã phòng trong đề và kết quả để chỉ dừng đúng bài thi. Khi cập nhật từ
+phiên bản gửi đề chưa có mã phòng, hãy biên dịch lại cả client và server bằng `make`.
 Các mã trạng thái nằm trong `common/status.h`.
 
 ## Kiểm thử
@@ -101,8 +105,8 @@ make loadtest CLIENTS=200 ROOMS=4    # load test
 
 | Phạm vi | Độ phủ |
 |---|---:|
-| Unit test | **94,80%** (2.222/2.344 dòng) |
-| Unit test và tích hợp | **97,95%** (2.296/2.344 dòng) |
+| Unit test | **94,90%** (2.233/2.353 dòng) |
+| Unit test và tích hợp | **98,05%** (2.307/2.353 dòng) |
 
 **Load test:** mỗi client đăng ký, đăng nhập, vào phòng, làm đề 50 câu. Một nửa nộp sớm, nửa còn lại để server
 tự thu bài, sau đó mỗi client gửi dồn 50 yêu cầu. Kết quả đo trên WSL, ngày 18/12/2026:

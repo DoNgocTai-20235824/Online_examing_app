@@ -1,7 +1,9 @@
 #include "client_net.h"
 #include "message.h"
+#include "text.h"
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +17,7 @@
 #endif
 
 #define REQUEST_TIMEOUT_MS 15000
+#define MAX_PENDING_RESULTS 16
 
 typedef struct {
     int  ready;
@@ -29,8 +32,9 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_changed = PTHREAD_COND_INITIALIZER;
 static int      g_connected;
 static uint16_t g_expected_opcode;      // Phản hồi đang chờ; 0 nếu không chờ
-static Inbox    g_response, g_exam, g_result, g_cancelled;
-static Inbox    g_old_result;           // Kết quả phòng trước, tới khi chưa kịp hiện thì có đề mới
+static Inbox    g_response, g_exam, g_cancelled;
+static ExamResult g_results[MAX_PENDING_RESULTS];
+static int g_result_count;
 
 static struct timespec deadline_after(int ms){
     struct timespec t;
@@ -56,6 +60,26 @@ static int wait_inbox(Inbox *box, char *out, size_t cap, int timeout_ms){
     return 1;
 }
 
+/* Giữ g_lock khi thêm hoặc lấy điểm. Đề thi và điểm có thể đến từ hai luồng server khác nhau. */
+static void remove_result(int index){
+    g_result_count--;
+    memmove(&g_results[index], &g_results[index + 1],
+            (size_t)(g_result_count - index) * sizeof(g_results[0]));
+}
+
+static void queue_result(char *payload){
+    ExamResult result;
+    char *fields[4];
+    if(!split_fields(payload, fields, 4) || strcmp(fields[0], "100") != 0 ||
+       !parse_int(fields[2], 1, MAX_EXAM_QUESTIONS, &result.total) ||
+       !parse_int(fields[1], 0, result.total, &result.score) ||
+       !parse_int(fields[3], 1, INT_MAX, &result.room_id)) return;
+
+    if(g_result_count == MAX_PENDING_RESULTS) remove_result(0);
+    g_results[g_result_count++] = result;
+    pthread_cond_broadcast(&g_changed);
+}
+
 static void *recv_thread(void *arg){
     (void)arg;
     static char buf[MAX_PAYLOAD_SIZE + 1];
@@ -63,16 +87,8 @@ static void *recv_thread(void *arg){
     while(recv_msg(g_sockfd, &hdr, buf, sizeof(buf)) >= 0){
         pthread_mutex_lock(&g_lock);
         Inbox *box = NULL;
-        if(hdr.opcode == OP_EXAM_QUESTION){
-            box = &g_exam;
-            // Kết quả tới trước đề là của phòng cũ, không được làm dừng bài mới.
-            if(g_result.ready){
-                strcpy(g_old_result.text, g_result.text);
-                g_old_result.ready = 1;
-                g_result.ready = 0;
-            }
-        }
-        else if(hdr.opcode == OP_EXAM_RESULT) box = &g_result;
+        if(hdr.opcode == OP_EXAM_QUESTION) box = &g_exam;
+        else if(hdr.opcode == OP_EXAM_RESULT) queue_result(buf);
         else if(hdr.opcode == OP_ROOM_CANCELLED) box = &g_cancelled;
         else if(g_expected_opcode != 0 &&
                 (hdr.opcode == g_expected_opcode || hdr.opcode == OP_ERROR)){
@@ -123,7 +139,7 @@ int client_connect(const char *host, int port){
     }
     g_connected = 1;
     g_expected_opcode = 0;
-    g_response.ready = g_exam.ready = g_result.ready = g_cancelled.ready = g_old_result.ready = 0;
+    g_response.ready = g_exam.ready = g_cancelled.ready = g_result_count = 0;
     if(pthread_create(&g_recv_tid, NULL, recv_thread, NULL) != 0 ||
        pthread_create(&g_ping_tid, NULL, ping_thread, NULL) != 0){
         fprintf(stderr, "Không tạo được luồng nền.\n");
@@ -157,7 +173,7 @@ int client_request(uint16_t opcode, const char *payload, char *resp, size_t cap)
         pthread_cond_broadcast(&g_changed);
     }
     if(opcode == OP_LOGOUT && rc == 1)
-        g_exam.ready = g_result.ready = g_cancelled.ready = g_old_result.ready = 0;
+        g_exam.ready = g_cancelled.ready = g_result_count = 0;
     pthread_mutex_unlock(&g_lock);
     pthread_mutex_unlock(&g_request_lock);
     return rc == 1 ? atoi(resp) : -1;
@@ -177,23 +193,24 @@ int client_room_cancelled(void){
     return cancelled;
 }
 
-int client_exam_should_stop(void){
+int client_wait_exam_result(int room_id, ExamResult *out, int timeout_ms){
+    struct timespec deadline = deadline_after(timeout_ms);
     pthread_mutex_lock(&g_lock);
-    int stop = g_result.ready || !g_connected;
-    pthread_mutex_unlock(&g_lock);
-    return stop;
-}
-
-int client_take_old_result(char *payload, size_t cap){
-    pthread_mutex_lock(&g_lock);
-    int rc = wait_inbox(&g_old_result, payload, cap, 0);
-    pthread_mutex_unlock(&g_lock);
-    return rc;
-}
-
-int client_wait_exam_result(char *payload, size_t cap, int timeout_ms){
-    pthread_mutex_lock(&g_lock);
-    int rc = wait_inbox(&g_result, payload, cap, timeout_ms);
-    pthread_mutex_unlock(&g_lock);
-    return rc;
+    for(;;){
+        for(int i = 0; i < g_result_count; i++){
+            if(room_id && g_results[i].room_id != room_id) continue;
+            if(out){
+                *out = g_results[i];
+                remove_result(i);
+            }
+            pthread_mutex_unlock(&g_lock);
+            return 1;
+        }
+        if(!g_connected || timeout_ms <= 0){
+            int rc = g_connected ? 0 : -1;
+            pthread_mutex_unlock(&g_lock);
+            return rc;
+        }
+        if(pthread_cond_timedwait(&g_changed, &g_lock, &deadline) != 0) timeout_ms = 0;
+    }
 }

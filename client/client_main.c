@@ -48,7 +48,7 @@ int main(int argc, char *argv[]){
         }
         if(rc == UI_CHANGED) logged_in = !logged_in;
         if(rc == UI_DISCONNECTED) break;
-        if(rc == UI_SUBMITTED && !term_interactive()) continue;
+        if(rc == UI_SUBMITTED) continue;
         term_pause();
         term_clear();
     }

@@ -70,9 +70,11 @@ static void test_grading(void){
 
     Question q = { .id = 7, .topic = "tcp", .content = "Q", .options = {"a", "b", "c", "d"}, .answer = 'B' };
     char buf[64];
-    CHECK(exam_format(&q, 1, 60, buf, sizeof(buf)));
+    CHECK(exam_format(&q, 1, 60, 0, buf, sizeof(buf)));
     CHECK_STR(buf, "100|1|60\n7|tcp|Q|a|b|c|d\n");
-    CHECK(!exam_format(&q, 1, 60, buf, 12));
+    CHECK(exam_format(&q, 1, 60, 77, buf, sizeof(buf)));
+    CHECK_STR(buf, "100|1|60|77\n7|tcp|Q|a|b|c|d\n");
+    CHECK(!exam_format(&q, 1, 60, 77, buf, 12));
 }
 
 static void test_practice(void){
@@ -126,7 +128,7 @@ static void test_subjects(void){
     CHECK(strstr(ask(&p, OP_LIST_ROOMS, ""), "|Thi HĐH|Hệ điều hành|chon_mon|1|WAITING\n") != NULL);
     CHECK_STR(ask(&p, OP_START_EXAM, ""), "100|Exam started");
     exam = read_reply(p.fd, NULL);
-    CHECK(STARTS_WITH(exam, "100|30|60\n"));
+    CHECK(STARTS_WITH(exam, "100|30|60|5\n"));
     const char *topics[] = {"Tiến trình và lập lịch", "Quản lý bộ nhớ", "Đồng bộ và deadlock", "Hệ thống tệp"};
     int found = 0;
     for(const char *line = strchr(exam, '\n') + 1; *line; line = strchr(line, '\n') + 1)
@@ -164,7 +166,7 @@ static void test_exam_flow(void){
     CHECK_STR(ask(&owner, OP_START_EXAM, ""), "100|Exam started");
     char exam[MAX_PAYLOAD_SIZE + 1];
     strcpy(exam, read_reply(owner.fd, &opcode));
-    CHECK(opcode == OP_EXAM_QUESTION && STARTS_WITH(exam, "100|50|60\n"));
+    CHECK(opcode == OP_EXAM_QUESTION && STARTS_WITH(exam, "100|50|60|1\n"));
     CHECK_STR(read_reply(guest.fd, &opcode), exam);
     CHECK(opcode == OP_EXAM_QUESTION);
 
@@ -211,8 +213,8 @@ static void test_exam_flow(void){
     CHECK_STR(ask(&guest, OP_JOIN_ROOM, "2"), "100|Joined room");
 
     CHECK_STR(ask(&owner, OP_START_EXAM, ""), "100|Exam started");
-    CHECK(STARTS_WITH(read_reply(owner.fd, NULL), "100|2|30\n"));
-    CHECK(STARTS_WITH(read_reply(guest.fd, NULL), "100|2|30\n"));
+    CHECK(STARTS_WITH(read_reply(owner.fd, NULL), "100|2|30|2\n"));
+    CHECK(STARTS_WITH(read_reply(guest.fd, NULL), "100|2|30|2\n"));
     CHECK_STR(ask(&guest, OP_LOGOUT, ""), "100|Bye");
     handle_timer_tick(time(NULL) + 30);
     CHECK_STR(read_reply(owner.fd, &opcode), "100|0|2|2");
@@ -250,15 +252,15 @@ static void test_leave_cancel_resume(void){
     /* Bản nháp theo tài khoản, không trả kèm đáp án của người khác. */
     CHECK_STR(ask(&guest, OP_SAVE_ANSWERS, "D-B"), "100|Saved");
     CHECK(STARTS_WITH(ask(&guest, OP_SAVE_ANSWERS, "AB"), "200|"));
-    CHECK(strstr(ask(&owner, OP_RESUME_EXAM, ""), "|---\n") != NULL);
+    CHECK(strstr(ask(&owner, OP_RESUME_EXAM, ""), "|4|---\n") != NULL);
     room_leave(guest.session);
     peer_close(&guest);
     guest = peer_open();
     CHECK_STR(ask(&guest, OP_LOGIN, "khach|123"), "100|Login OK");
     const char *again = ask(&guest, OP_RESUME_EXAM, "");
     int seconds = 0;
-    CHECK(sscanf(again, "100|3|%d\n", &seconds) == 1 && seconds >= 55 && seconds <= 60);
-    CHECK(strstr(again, "|D-B\n") != NULL);
+    CHECK(sscanf(again, "100|3|%d", &seconds) == 1 && seconds >= 55 && seconds <= 60);
+    CHECK(strstr(again, "|4|D-B\n") != NULL);
     CHECK_STR(strchr(again, '\n'), strchr(exam, '\n'));
     CHECK_STR(ask(&guest, OP_SUBMIT_EXAM, "ABC"), "100|Submitted");
     CHECK(STARTS_WITH(ask(&guest, OP_RESUME_EXAM, ""), "208|"));

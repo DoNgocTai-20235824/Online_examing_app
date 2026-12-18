@@ -16,13 +16,15 @@ int client_wait_exam(char *payload, size_t cap, int timeout_ms);
 
 int client_room_cancelled(void);
 
-/* 1 nếu server đã thu bài hoặc mất kết nối */
-int client_exam_should_stop(void);
+typedef struct {
+    int room_id;
+    int score;
+    int total;
+} ExamResult;
 
-/* @return 1 nếu đã nhận; 0 nếu hết thời gian chờ; -1 nếu mất kết nối */
-int client_wait_exam_result(char *payload, size_t cap, int timeout_ms);
-
-/* Kết quả phòng trước tới ngay trước đề mới. @return 1 nếu có */
-int client_take_old_result(char *payload, size_t cap);
+/* Khi thi chỉ lấy điểm của room_id. Menu dùng 0 để lấy thông báo cũ nhất.
+   out == NULL chỉ kiểm tra, giữ lại kết quả để hiển thị.
+   @return 1 nếu có điểm; 0 nếu hết thời gian chờ; -1 nếu mất kết nối. */
+int client_wait_exam_result(int room_id, ExamResult *out, int timeout_ms);
 
 #endif
