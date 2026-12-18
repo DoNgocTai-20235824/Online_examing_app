@@ -65,8 +65,8 @@ static void test_tcp_server(void){
     CHECK_STR(request(guest, OP_JOIN_ROOM, "1"), "100|Joined room");
     time_t begin = time(NULL);
     CHECK_STR(request(owner, OP_START_EXAM, ""), "100|Exam started");
-    CHECK(STARTS_WITH(read_reply(owner, NULL), "100|3|30\n"));
-    CHECK(STARTS_WITH(read_reply(guest, NULL), "100|3|30\n"));
+    CHECK(STARTS_WITH(read_reply(owner, NULL), "100|3|30|1\n"));
+    CHECK(STARTS_WITH(read_reply(guest, NULL), "100|3|30|1\n"));
     CHECK_STR(request(guest, OP_SAVE_ANSWERS, "BB-"), "100|Saved");
     close(guest);
     CHECK_STR(request(owner, OP_SAVE_ANSWERS, "-BA"), "100|Saved");

@@ -3,6 +3,7 @@
 #include "term.h"
 #include "text.h"
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
@@ -11,7 +12,7 @@
 #include <unistd.h>
 
 int exam_parse_questions(const char *payload, ExamQuestion *out, int max,
-                         int *duration_sec, char *answers){
+                         int *duration_sec, char *answers, int *room_id){
     char buf[MAX_PAYLOAD_SIZE + 1], *save, *fields[7];
     snprintf(buf, sizeof(buf), "%s", payload);
 
@@ -19,13 +20,15 @@ int exam_parse_questions(const char *payload, ExamQuestion *out, int max,
     int n;
     if(!line) return -1;
     int columns = count_fields(line);
-    if((columns != 3 && columns != 4) || !split_fields(line, fields, columns) ||
+    if(room_id ? (columns != 4 && columns != 5) : columns != 3) return -1;
+    if(!split_fields(line, fields, columns) ||
        strcmp(fields[0], "100") != 0 || !parse_int(fields[1], 1, max, &n) ||
-       !parse_int(fields[2], 1, MAX_EXAM_SECONDS, duration_sec))
+       !parse_int(fields[2], 1, MAX_EXAM_SECONDS, duration_sec) ||
+       (room_id && !parse_int(fields[3], 1, INT_MAX, room_id)))
         return -1;
-    if(columns == 4){
-        if(!valid_answers(fields[3], n)) return -1;
-        memcpy(answers, fields[3], (size_t)n + 1);
+    if(columns == 5){
+        if(!valid_answers(fields[4], n)) return -1;
+        memcpy(answers, fields[4], (size_t)n + 1);
     } else {
         memset(answers, ANSWER_BLANK, (size_t)n);
         answers[n] = '\0';

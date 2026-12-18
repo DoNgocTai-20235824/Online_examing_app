@@ -129,7 +129,9 @@ static void test_quit_and_resume(void){
 
     static char again[MAX_PAYLOAD_SIZE + 1];
     CHECK(room_resume_exam(&b, room.end_time - 20, again, sizeof(again), &resumed) == ST_OK);
-    CHECK(resumed == other && STARTS_WITH(again, "100|2|20|--\n"));
+    char header[64];
+    snprintf(header, sizeof(header), "100|2|20|%d|--\n", other);
+    CHECK(resumed == other && STARTS_WITH(again, header));
     CHECK_STR(strchr(again, '\n'), strchr(g_payload, '\n'));
     CHECK(room_resume_exam(&b, room.end_time - 20, again, 30, &resumed) == ST_UNKNOWN_ERROR);
     CHECK(room_resume_exam(&b, room.end_time, again, sizeof(again), &resumed) == ST_SUBMIT_REJECTED);

@@ -30,11 +30,11 @@ typedef enum {
     OP_SUBMIT_EXAM     = 7,     // "AB-DC", xác nhận đã nhận bài, điểm trả qua OP_EXAM_RESULT
     OP_VIEW_RESULT     = 11,
     OP_LEAVE_ROOM      = 13,    // Thí sinh rời phòng chờ; chủ phòng thì hủy phòng
-    OP_RESUME_EXAM     = 14,
+    OP_RESUME_EXAM     = 14,    // "100|số câu|giây còn lại|mã phòng|bản nháp\n" rồi các câu hỏi
     OP_SAVE_ANSWERS    = 15,    // "AB-DC", thay bản nháp của chính mình
     OP_LIST_SUBJECTS   = 16,    // Trả "100|số môn" rồi mỗi dòng "mã|tên|số câu"
     // Server chủ động gửi
-    OP_EXAM_QUESTION   = 20,
+    OP_EXAM_QUESTION   = 20,    // "100|số câu|số giây|mã phòng\n" rồi các câu hỏi
     OP_EXAM_RESULT     = 21,    // "100|đúng|tổng|mã phòng" khi hết giờ
     OP_ROOM_CANCELLED  = 22,    // "100|mã phòng", khi chủ phòng hủy phòng
     OP_ERROR           = 99,

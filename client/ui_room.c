@@ -185,53 +185,59 @@ int ui_view_results(void){
     return UI_OK;
 }
 
-static int describe_result(char *payload, char *out, size_t cap){
-    char *fields[4];
-    int score, total, room;
-    int ok = split_fields(payload, fields, 4) && strcmp(fields[0], "100") == 0 &&
-             parse_int(fields[2], 1, MAX_EXAM_QUESTIONS, &total) &&
-             parse_int(fields[1], 0, total, &score) && parse_int(fields[3], 1, INT_MAX, &room);
-    if(ok) snprintf(out, cap, "Phòng %d đã kết thúc. Bạn đúng %d/%d câu. Xem bảng điểm ở mục 6.",
-                    room, score, total);
-    else   snprintf(out, cap, "Kết quả nhận từ server không hợp lệ.");
-    return ok;
+/* Chỉ luồng giao diện dùng hai biến này. */
+static int g_exam_room_id;
+static int g_submitted_room;
+
+static void describe_result(const ExamResult *result, char *out, size_t cap){
+    snprintf(out, cap, "Phòng %d đã kết thúc. Bạn đúng %d/%d câu. Xem bảng điểm ở mục 6.",
+             result->room_id, result->score, result->total);
 }
 
-static void show_exam_result(char *payload){
+static void show_exam_result(const ExamResult *result){
     char text[NOTICE_LEN];
-    if(describe_result(payload, text, sizeof(text))) term_title("%s", text);
-    else                                             term_error("%s", text);
+    describe_result(result, text, sizeof(text));
+    term_title("%s", text);
 }
 
 int ui_take_result_notice(char *notice, size_t cap){
-    char result[128];
-    int received = client_wait_exam_result(result, sizeof(result), 0);
-    if(received == 1) describe_result(result, notice, cap);
+    if(g_submitted_room){
+        snprintf(notice, cap, "Đã nộp bài. Phòng %d sẽ báo điểm khi hết giờ.", g_submitted_room);
+        g_submitted_room = 0;
+        return 1;
+    }
+    ExamResult result;
+    int received = client_wait_exam_result(0, &result, 0);
+    if(received == 1) describe_result(&result, notice, cap);
     return received;
 }
 
 int ui_show_pending_result(void){
-    char result[128];
-    int received = client_wait_exam_result(result, sizeof(result), 0);
-    if(received == 1) show_exam_result(result);
+    ExamResult result;
+    int received = client_wait_exam_result(0, &result, 0);
+    if(received == 1) show_exam_result(&result);
     return received;
 }
 
 static int submit_exam(const char *answers){
-    char resp[256], result[256];
+    char resp[256];
+    ExamResult result;
     printf("Đang nộp bài...\n");
     int code = client_request(OP_SUBMIT_EXAM, answers, resp, sizeof(resp));
     if(code < 0) return UI_DISCONNECTED;
     if(code == ST_OK && strcmp(resp, "100|Submitted") == 0){
-        term_ok("Đã nộp bài. Bạn không thể sửa hoặc nộp lại.");
-        printf("Server sẽ thông báo số câu đúng khi hết giờ thi. Bạn có thể chờ ở menu này.\n");
+        if(term_interactive()) g_submitted_room = g_exam_room_id;
+        else {
+            term_ok("Đã nộp bài. Bạn không thể sửa hoặc nộp lại.");
+            printf("Server sẽ thông báo số câu đúng khi hết giờ thi. Bạn có thể chờ ở menu này.\n");
+        }
         return UI_SUBMITTED;
     } else if(code == ST_OK){
         term_error("Xác nhận nộp bài không hợp lệ. Hãy kiểm tra lại ở mục 8.");
     } else if(code == ST_SUBMIT_REJECTED &&
-              client_wait_exam_result(result, sizeof(result), RESULT_WAIT_MS) == 1){
+              client_wait_exam_result(g_exam_room_id, &result, RESULT_WAIT_MS) == 1){
         term_warn("HẾT GIỜ! Server đã thu bài trước khi bài nộp tới nơi.");
-        show_exam_result(result);
+        show_exam_result(&result);
     } else {
         ui_print_response(code, "");
     }
@@ -249,16 +255,20 @@ static int save_answers(const char *answers){
     return -1;
 }
 
-static int take_exam(char *payload, size_t cap){
+static int exam_should_stop(void){
+    return client_wait_exam_result(g_exam_room_id, NULL, 0) != 0;
+}
+
+static int take_exam(const char *payload){
     static ExamQuestion questions[MAX_EXAM_QUESTIONS];
     char answers[MAX_EXAM_QUESTIONS + 1];
     int duration;
-    int n = exam_parse_questions(payload, questions, MAX_EXAM_QUESTIONS, &duration, answers);
+    int n = exam_parse_questions(payload, questions, MAX_EXAM_QUESTIONS, &duration, answers, &g_exam_room_id);
     if(n < 0){
         term_error("Đề thi nhận từ server không hợp lệ.");
         return UI_OK;
     }
-    ExamOutcome outcome = exam_run(questions, n, duration, answers, client_exam_should_stop, save_answers);
+    ExamOutcome outcome = exam_run(questions, n, duration, answers, exam_should_stop, save_answers);
     if(outcome == EXAM_SUBMITTED) return submit_exam(answers);
     if(outcome == EXAM_EOF){
         term_warn("Chưa nộp bài. Chọn mục 8 để tiếp tục khi còn giờ.");
@@ -266,26 +276,16 @@ static int take_exam(char *payload, size_t cap){
     }
 
     // Khi hết giờ server chấm bản đã lưu, không gửi lại một bài thứ hai.
-    int received = client_wait_exam_result(payload, cap, RESULT_WAIT_MS);
+    ExamResult result;
+    int received = client_wait_exam_result(g_exam_room_id, &result, RESULT_WAIT_MS);
     if(received < 0) return UI_DISCONNECTED;
     if(!received){
         term_warn("Chưa nhận được điểm. Kiểm tra kết quả phòng ở mục 6.");
         return UI_OK;
     }
     if(outcome == EXAM_STOPPED) term_warn("HẾT GIỜ! Server đã thu bài.");
-    show_exam_result(payload);
+    show_exam_result(&result);
     return UI_OK;
-}
-
-/* Điểm phòng trước tới muộn thì hiện riêng. Màn hình làm bài che mất chữ in trước đó
-   nên trong terminal phải đợi làm xong mới hiện. */
-static int take_new_exam(char *payload, size_t cap){
-    char result[128];
-    int pending = client_take_old_result(result, sizeof(result)) == 1, later = term_interactive();
-    if(pending && !later) show_exam_result(result);
-    int rc = take_exam(payload, cap);
-    if(pending && later) show_exam_result(result);
-    return rc;
 }
 
 /* Vừa chờ đề vừa đọc bàn phím để người dùng rời phòng được.
@@ -331,7 +331,7 @@ int ui_join_room(void){
     ui_print_response(code, "Đã vào phòng.");
     if(code != ST_OK) return UI_OK;
     int rc = wait_for_start(payload, sizeof(payload));
-    return rc == 1 ? take_new_exam(payload, sizeof(payload)) : rc;
+    return rc == 1 ? take_exam(payload) : rc;
 }
 
 int ui_start_exam(void){
@@ -344,7 +344,7 @@ int ui_start_exam(void){
     else                               ui_print_response(code, "Bắt đầu thi.");
     if(code != ST_OK) return UI_OK;
     if(client_wait_exam(payload, sizeof(payload), -1) < 0) return UI_DISCONNECTED;
-    return take_new_exam(payload, sizeof(payload));
+    return take_exam(payload);
 }
 
 int ui_resume_exam(void){
@@ -352,7 +352,7 @@ int ui_resume_exam(void){
     if(ui_show_pending_result() < 0) return UI_DISCONNECTED;
     int code = client_request(OP_RESUME_EXAM, "", payload, sizeof(payload));
     if(code < 0) return UI_DISCONNECTED;
-    if(code == ST_OK) return take_exam(payload, sizeof(payload));
+    if(code == ST_OK) return take_exam(payload);
     if(code == ST_ROOM_NOT_FOUND || code == ST_ROOM_BAD_STATE)
         term_error("Bạn không có bài thi nào đang làm dở.");
     else if(code == ST_SUBMIT_REJECTED)

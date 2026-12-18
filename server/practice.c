@@ -42,7 +42,7 @@ void handle_practice_req(ClientSession *s, const char *payload){
         return;
     }
     int duration = count * PRACTICE_SEC_PER_QUESTION;
-    if(got < 0 || !exam_format(questions, count, duration, response, sizeof(response))){
+    if(got < 0 || !exam_format(questions, count, duration, 0, response, sizeof(response))){
         reply_status(s, OP_PRACTICE_REQ, ST_UNKNOWN_ERROR, "No questions available");
         return;
     }

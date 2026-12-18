@@ -165,7 +165,7 @@ static void test_client_screens(void){
                          "sinhvien_2026_nhom01_123456789A|3|3|2026-12-18 10:30:00\n"
                          "bob|2|3|2026-12-18 10:30:00\n"
                          "sinhvien_2026_nhom01_123456789B|1|3|2026-12-18 10:30:00\n"}, END,
-        {OP_RESUME_EXAM, "100|1|12|B\n" QUESTION}, END,
+        {OP_RESUME_EXAM, "100|1|12|20|B\n" QUESTION}, END,
         {OP_SUBMIT_EXAM, "100|Submitted"}, END,
         {OP_RESUME_EXAM, "208|Submitted"}, END
     };
@@ -218,8 +218,8 @@ static void test_bad_server_replies(void){
         SUBJECTS, {OP_PRACTICE_REQ, "100|1|60\nhỏng\n"}, END,
         SUBJECTS, {OP_PRACTICE_REQ, "100|1|60\n" QUESTION}, END, {OP_PRACTICE_SUBMIT, "100|1|9|A"}, END,
         SUBJECTS, {OP_PRACTICE_REQ, "100|1|60\n" QUESTION}, END, {OP_PRACTICE_SUBMIT, "208|x"}, END,
-        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|2|60\n" QUESTION}, END,
-        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END,
+        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|2|60|16\n" QUESTION}, END,
+        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60|17\n" QUESTION}, END,
         {OP_SAVE_ANSWERS, "100|Saved"}, END,
         {OP_SUBMIT_EXAM, "100|x"}, END,
     };
@@ -230,20 +230,22 @@ static void test_bad_server_replies(void){
 
     /* Nộp sát giờ: server từ chối (208) rồi gửi kết quả nó đã tự chấm */
     static const Reply late[] = { LOGIN,
-        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END,
-        {OP_SUBMIT_EXAM, "208|x"}, {OP_EXAM_RESULT, "100|0|1|17"}, END,
-        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END,
+        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60|17\n" QUESTION}, END,
+        {OP_SUBMIT_EXAM, "208|x"}, {OP_EXAM_RESULT, "100|1|1|16"}, {OP_EXAM_RESULT, "100|0|1|17"}, END,
+        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60|19\n" QUESTION}, END,
         {OP_SUBMIT_EXAM, "205|x"}, END,
-        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60\n" QUESTION},
+        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60|18\n" QUESTION},
         {OP_EXAM_RESULT, "100|0|1|18"}, END,
     };
     s = run_script(SCRIPT(late), LOGIN_KEYS "5\ns\ny\n5\ns\ny\n5\n", "Server đã thu bài.", 0);
     CHECK(strstr(s, "thu bài trước khi bài nộp tới nơi") && strstr(s, "Server đã thu bài.\n"));
+    const char *current = strstr(s, "Phòng 17 đã kết thúc. Bạn đúng 0/1 câu");
+    CHECK(current && strstr(current, "Phòng 16 đã kết thúc. Bạn đúng 1/1 câu"));
 
     static const Reply finished[] = { LOGIN,
         SUBJECTS, {OP_PRACTICE_REQ, "209|Available|13"}, END,
         SUBJECTS, {OP_PRACTICE_REQ, "207|Exam in progress"}, END,
-        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END,
+        {OP_START_EXAM, "100|x"}, {OP_EXAM_QUESTION, "100|1|60|17\n" QUESTION}, END,
         {OP_SAVE_ANSWERS, "100|Saved"}, END,
         {OP_SUBMIT_EXAM, "100|Submitted"}, {OP_EXAM_RESULT, "100|1|1|17"}, END,
     };
@@ -258,10 +260,10 @@ static void test_late_result_of_old_room(void){
     static const Reply script[] = { LOGIN,
         {OP_LIST_ROOMS, "100|0\n"}, END,
         {OP_JOIN_ROOM, "100|Joined room"}, {OP_EXAM_RESULT, "100|2|3|7"},
-        {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END,
+        {OP_EXAM_QUESTION, "100|1|60|9\n" QUESTION}, END,
         {OP_SUBMIT_EXAM, "100|Submitted"}, END,
         {OP_START_EXAM, "100|x"}, {OP_EXAM_RESULT, "100|1|3|8"},
-        {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END,
+        {OP_EXAM_QUESTION, "100|1|60|10\n" QUESTION}, END,
         {OP_SUBMIT_EXAM, "100|Submitted"}, END,
     };
     const char *s = run_fake(script, LOGIN_KEYS "4\n9\ns\ny\n5\ns\ny\n0\n", 0);
@@ -269,6 +271,16 @@ static void test_late_result_of_old_room(void){
     CHECK(strstr(s, "Phòng 8 đã kết thúc. Bạn đúng 1/3 câu"));
     const char *first = strstr(s, "Đã nộp bài.");
     CHECK(first && strstr(first + 1, "Đã nộp bài.") && !strstr(s, "HẾT GIỜ!"));
+
+    /* Vào lại phòng 12. Điểm phòng 11 tới trong lúc lưu câu trả lời. */
+    static const Reply resumed[] = { LOGIN,
+        {OP_RESUME_EXAM, "100|1|25|12|B\n" QUESTION}, END,
+        {OP_EXAM_RESULT, "100|1|1|11"}, {OP_SAVE_ANSWERS, "100|Saved"}, END,
+        {OP_SUBMIT_EXAM, "100|Submitted"}, END,
+    };
+    s = run_fake(resumed, LOGIN_KEYS "8\nA\ns\ny\n0\n", 0);
+    CHECK(strstr(s, "Đã nộp bài.") && !strstr(s, "HẾT GIỜ!"));
+    CHECK(strstr(s, "Phòng 11 đã kết thúc. Bạn đúng 1/1 câu"));
 }
 
 static void test_submit_prompt(void){
@@ -316,11 +328,11 @@ static void test_disconnects(void){
         { LOGIN_KEYS "4\n1\n",         {LOGIN, {OP_LIST_ROOMS, "100|0\n"}, END, {1, NULL}} },
         { LOGIN_KEYS "5\n",            {LOGIN, {OP_START_EXAM, "100|x"}, {1, NULL}} },
         { LOGIN_KEYS "5\n",            {LOGIN, {OP_START_EXAM, "100|x"},
-                                        {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, {1, NULL}} },
+                                        {OP_EXAM_QUESTION, "100|1|60|17\n" QUESTION}, {1, NULL}} },
         { LOGIN_KEYS "5\ns\ny\n",      {LOGIN, {OP_START_EXAM, "100|x"},
-                                        {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END, {1, NULL}} },
+                                        {OP_EXAM_QUESTION, "100|1|60|17\n" QUESTION}, END, {1, NULL}} },
         { LOGIN_KEYS "5\nA\n",         {LOGIN, {OP_START_EXAM, "100|x"},
-                                        {OP_EXAM_QUESTION, "100|1|60\n" QUESTION}, END, {1, NULL}} },
+                                        {OP_EXAM_QUESTION, "100|1|60|17\n" QUESTION}, END, {1, NULL}} },
         { LOGIN_KEYS "6\n1\n",         {LOGIN, {OP_LIST_ROOMS, "100|0\n"}, END, {1, NULL}} },
         { LOGIN_KEYS "7\n",            {LOGIN, {OP_LOGOUT, NULL}} },
         { LOGIN_KEYS "8\n",            {LOGIN, {OP_RESUME_EXAM, NULL}} },
@@ -358,12 +370,13 @@ static void test_network(void){
     /* Server ngắt client im lặng sau 2 giây; PING tự động giữ được kết nối */
     sleep(4);
     CHECK(client_request(OP_LIST_ROOMS, "", buf, sizeof(buf)) == ST_NOT_LOGGED_IN);
-    CHECK(client_wait_exam_result(buf, sizeof(buf), 1200) == 0);
-    CHECK(!client_exam_should_stop());
+    ExamResult result;
+    CHECK(client_wait_exam_result(0, &result, 1200) == 0);
+    CHECK(client_wait_exam_result(1, NULL, 0) == 0);
 
     CHECK(stop_server(server) == 0);
     CHECK(client_wait_exam(buf, sizeof(buf), -1) == -1);
-    CHECK(client_exam_should_stop());
+    CHECK(client_wait_exam_result(1, NULL, 0) == -1);
     CHECK(client_request(OP_PING, "", buf, sizeof(buf)) == -1);
     client_disconnect();
 }
@@ -391,17 +404,22 @@ static ExamOutcome run_exam(const char *keys, int n, int duration, char *answers
 static void test_exam_screen(void){
     char a[MAX_EXAM_QUESTIONS + 1];
     ExamQuestion q[2];
-    int duration;
-    CHECK(exam_parse_questions("100|2|90\n" QUESTION "2|udp|Q2|1|2|3|4\n", q, 2, &duration, a) == 2);
+    int duration, room;
+    CHECK(exam_parse_questions("100|2|90\n" QUESTION "2|udp|Q2|1|2|3|4\n", q, 2, &duration, a, NULL) == 2);
     CHECK_STR(a, "--");
     CHECK(duration == 90);
     CHECK_STR(q[0].topic, "tcp"); CHECK_STR(q[0].content, "Câu hỏi"); CHECK_STR(q[1].options[3], "4");
     const char *bad[] = {"", "100|1\n", "100|3|60\n" QUESTION, "100|0|60\n", "100|1|0\n", "100|1|60\n", "100|1|60\n1|a|b\n"};
-    for(int i = 0; i < 7; i++) CHECK(exam_parse_questions(bad[i], q, 2, &duration, a) == -1);
-    CHECK(exam_parse_questions("100|1|10|C\n" QUESTION, q, 2, &duration, a) == 1);
+    for(int i = 0; i < 7; i++) CHECK(exam_parse_questions(bad[i], q, 2, &duration, a, NULL) == -1);
+    CHECK(exam_parse_questions("100|1|10\n" QUESTION, q, 2, &duration, a, &room) == -1);
+    CHECK(exam_parse_questions("100|1|10|0\n" QUESTION, q, 2, &duration, a, &room) == -1);
+    CHECK(exam_parse_questions("100|1|10|27\n" QUESTION, q, 2, &duration, a, &room) == 1);
+    CHECK(room == 27 && a[0] == '-');
+    CHECK(exam_parse_questions("100|1|10|28|C\n" QUESTION, q, 2, &duration, a, &room) == 1);
+    CHECK(room == 28);
     CHECK_STR(a, "C");
-    CHECK(exam_parse_questions("100|1|10|X\n" QUESTION, q, 2, &duration, a) == -1);
-    CHECK(exam_parse_questions("100|1|10|CC\n" QUESTION, q, 2, &duration, a) == -1);
+    CHECK(exam_parse_questions("100|1|10|28|X\n" QUESTION, q, 2, &duration, a, &room) == -1);
+    CHECK(exam_parse_questions("100|1|10|28|CC\n" QUESTION, q, 2, &duration, a, &room) == -1);
 
     CHECK(run_exam("a\nB\r\n c \ns\ny\n", 3, 60, a, 0, NULL) == EXAM_SUBMITTED);
     CHECK_STR(a, "ABC");
@@ -758,6 +776,45 @@ static void test_wait_room_keys(int cols){
     pthread_join(tid, NULL);
 }
 
+/* Điểm phòng 7 tới sau khi đã nhận đề phòng 9. Vẫn làm, nộp được bài và
+   thấy cả hai điểm trên menu mà không nhấn thêm Enter sau khi xác nhận. */
+static void test_early_submit_terminal(void){
+    static Pty p;
+    g_pty_cols = 80;
+    static const Reply replies[] = { LOGIN,
+        {OP_LIST_ROOMS, "100|1\n9|Thi|Mạng|bob|2|WAITING\n"}, END,
+        {OP_JOIN_ROOM, "100|Joined room"}, {OP_EXAM_QUESTION, "100|1|60|9\n" QUESTION}, END,
+        {OP_EXAM_RESULT, "100|0|1|7"}, {OP_SAVE_ANSWERS, "100|Saved"}, END,
+        {OP_SUBMIT_EXAM, "100|Submitted"}, {OP_EXAM_RESULT, "100|1|1|9"}, END,
+    };
+    Script script = SCRIPT(replies);
+    if(pty_start(&p)){
+        char port_text[16];
+        snprintf(port_text, sizeof(port_text), "%d", g_fake_port);
+        char *argv[] = {"client_app", "127.0.0.1", port_text, NULL};
+        exit(client_main(3, argv));
+    }
+    pthread_t tid;
+    CHECK(pthread_create(&tid, NULL, fake_server, &script) == 0);
+    pty_expect(&p, "", "Gõ số hoặc ↑ ↓");
+    pty_expect(&p, "2\n", "Tên đăng nhập: ");
+    pty_expect(&p, "alice\n", "Mật khẩu: ");
+    pty_expect(&p, "123\n", "Nhấn Enter");
+    pty_expect(&p, "\n", " > 1. Luyện tập");
+    pty_expect(&p, "4\n", "Mã phòng: ");
+    pty_expect(&p, "9\n", "Câu 1/1");
+    pty_expect(&p, "a", "Đã làm 1/1");
+    pty_expect(&p, "\n", " > Nộp bài");
+    size_t submitted = p.len;
+    pty_expect(&p, "\n", "Phòng 9 đã kết thúc. Bạn đúng 1/1 câu");
+    CHECK(strstr(p.screen + submitted, "Đã nộp bài."));
+    CHECK(strstr(p.screen + submitted, "Phòng 7 đã kết thúc. Bạn đúng 0/1 câu"));
+    CHECK(!strstr(p.screen + submitted, "Nhấn Enter") && !strstr(p.screen, "HẾT GIỜ!"));
+    pty_expect(&p, "\004", "");
+    CHECK(pty_end(&p) == 0);
+    pthread_join(tid, NULL);
+}
+
 static void test_arrow_keys(void){
     static Pty p;
     /* Luyện tập trọn vẹn chỉ bằng mũi tên và Enter */
@@ -891,6 +948,7 @@ int main(int argc, char **argv){
         test_line_and_long_text();
         test_wait_room_keys(40);
         test_wait_room_keys(80);
+        test_early_submit_terminal();
         test_small_terminal();
         test_disconnects();
         close(g_listen_fd);

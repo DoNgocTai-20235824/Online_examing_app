@@ -159,7 +159,7 @@ static int start_room(Room *room, char *payload, size_t cap){
     int count = db_get_random_questions(room->num_questions, NULL, room->subject_id, questions);
     if(count < 0) return ST_UNKNOWN_ERROR;
     if(count < room->num_questions) return ST_NOT_ENOUGH_QUESTIONS;
-    if(!exam_format(questions, count, room->duration, payload, cap)) return ST_UNKNOWN_ERROR;
+    if(!exam_format(questions, count, room->duration, room->id, payload, cap)) return ST_UNKNOWN_ERROR;
 
     // Giữ lại phần câu hỏi (sau dòng đầu) để gửi lại cho người bị mất kết nối
     char *body = strdup(strchr(payload, '\n') + 1);
@@ -238,8 +238,8 @@ int room_resume_exam(ClientSession *member, time_t now, char *payload, size_t ca
     else {
         size_t len = 0;
         const Participant *p = find_member(room, member->username);
-        status = text_append(payload, cap, &len, "%d|%d|%d|%s\n%s", ST_OK, room->num_questions,
-                             (int)(room->end_time - now), p->draft, room->exam_body)
+        status = text_append(payload, cap, &len, "%d|%d|%d|%d|%s\n%s", ST_OK, room->num_questions,
+                             (int)(room->end_time - now), room->id, p->draft, room->exam_body)
                  ? ST_OK : ST_UNKNOWN_ERROR;
     }
     if(room) *out_room_id = room->id;
