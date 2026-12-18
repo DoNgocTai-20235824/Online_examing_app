@@ -1,10 +1,10 @@
 #include "hash.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/random.h>
 
 #define ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
 
-/* Phần thập phân căn bậc ba của 64 số nguyên tố đầu tiên */
 static const uint32_t K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -16,7 +16,6 @@ static const uint32_t K[64] = {
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 };
 
-/* Nén một khối 512 bit vào trạng thái h */
 static void sha256_block(uint32_t h[8], const uint8_t blk[64]){
     uint32_t w[64];
 
@@ -48,7 +47,6 @@ static void sha256_block(uint32_t h[8], const uint8_t blk[64]){
 }
 
 void sha256(const uint8_t *data, size_t len, uint8_t out[SHA256_DIGEST_LEN]){
-    // Phần thập phân căn bậc hai của 8 số nguyên tố đầu tiên
     uint32_t h[8] = {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
@@ -80,19 +78,41 @@ void sha256(const uint8_t *data, size_t len, uint8_t out[SHA256_DIGEST_LEN]){
     }
 }
 
-void hash_password(const char *password, char out_hex[SHA256_HEX_LEN]){
-    uint8_t digest[SHA256_DIGEST_LEN];
-    if(!password) password = "";
-    sha256((const uint8_t *)password, strlen(password), digest);
-    for(int i = 0; i < SHA256_DIGEST_LEN; i++){
-        sprintf(out_hex + i * 2, "%02x", digest[i]);
-    }
-    out_hex[64] = '\0';
+static void to_hex(const uint8_t *data, size_t len, char *out){
+    for(size_t i = 0; i < len; i++) sprintf(out + i * 2, "%02x", data[i]);
 }
 
-int verify_password(const char *password, const char *stored_hex){
-    if(!stored_hex) return 0;
-    char hex[SHA256_HEX_LEN];
-    hash_password(password, hex);
-    return strcmp(hex, stored_hex) == 0;
+void sha256_hex(const char *text, char out_hex[SHA256_HEX_LEN]){
+    uint8_t digest[SHA256_DIGEST_LEN];
+    sha256((const uint8_t *)text, strlen(text), digest);
+    to_hex(digest, sizeof(digest), out_hex);
+}
+
+/* SHA-256(salt + SHA-256(mật khẩu)): băm trước để độ dài luôn cố định */
+static void salted_hash(const char *salt, const char *password, char out[PASSWORD_HASH_LEN]){
+    char inner[SHA256_HEX_LEN], salted[SALT_LEN * 2 + SHA256_HEX_LEN], outer[SHA256_HEX_LEN];
+    sha256_hex(password, inner);
+    snprintf(salted, sizeof(salted), "%.*s%s", SALT_LEN * 2, salt, inner);
+    sha256_hex(salted, outer);
+    snprintf(out, PASSWORD_HASH_LEN, "%.*s$%s", SALT_LEN * 2, salt, outer);
+}
+
+int hash_password(const char *password, char out[PASSWORD_HASH_LEN]){
+    uint8_t salt[SALT_LEN];
+    char salt_hex[SALT_LEN * 2 + 1];
+    if(getrandom(salt, sizeof(salt), 0) != (ssize_t)sizeof(salt)) return -1;
+    to_hex(salt, sizeof(salt), salt_hex);
+    salted_hash(salt_hex, password, out);
+    return 0;
+}
+
+int password_hash_is_legacy(const char *stored){
+    return strchr(stored, '$') == NULL;
+}
+
+int verify_password(const char *password, const char *stored){
+    char expected[PASSWORD_HASH_LEN];
+    if(password_hash_is_legacy(stored)) sha256_hex(password, expected);
+    else                                salted_hash(stored, password, expected);
+    return strcmp(expected, stored) == 0;
 }

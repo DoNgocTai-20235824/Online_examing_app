@@ -1,10 +1,9 @@
-/* Định dạng đề và chấm bài, dùng chung cho luyện tập và phòng thi */
 #ifndef EXAM_H
 #define EXAM_H
 
 #include "db/db_query.h"
 
-/* "100|số câu|số giây\n" + mỗi câu "id|nội dung|A|B|C|D\n"; không chứa đáp án đúng.
+/* "100|số câu|số giây\n" + mỗi câu "id|lĩnh vực|nội dung|A|B|C|D\n"; không chứa đáp án đúng.
    @return 1 nếu vừa bộ đệm. */
 int exam_format(const Question *questions, int count, int duration_sec,
                 char *out, size_t cap);

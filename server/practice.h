@@ -1,4 +1,3 @@
-/* Luyện tập: lấy đề ngẫu nhiên, nộp bài, nhận điểm và đáp án */
 #ifndef PRACTICE_H
 #define PRACTICE_H
 

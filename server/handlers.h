@@ -1,4 +1,3 @@
-/* Kiểm tra quyền, gọi chức năng tương ứng với yêu cầu và ghi log */
 #ifndef HANDLERS_H
 #define HANDLERS_H
 

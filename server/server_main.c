@@ -1,4 +1,3 @@
-/* Luồng chính nhận kết nối; mỗi client một luồng phục vụ; một luồng timer thu bài khi hết giờ */
 #include "db/db.h"
 #include "handlers.h"
 #include "logger.h"
@@ -41,7 +40,7 @@ static void *client_thread(void *arg){
         handle_request(session, hdr.opcode, payload);
         errno = 0;
     }
-    if(errno == EAGAIN || errno == EWOULDBLOCK)     // Hết SO_RCVTIMEO
+    if(errno == EAGAIN || errno == EWOULDBLOCK)
         log_event("CLIENT_TIMEOUT", -1, session->username, NULL);
 
     room_leave(session);
@@ -62,7 +61,7 @@ static void *timer_thread(void *arg){
 static int open_listen_socket(int port){
     int listenfd = socket(AF_INET, SOCK_STREAM, 0);
     if(listenfd < 0) return -1;
-    int on = 1;                     // Mở lại được cổng ngay sau khi tắt server
+    int on = 1;
     setsockopt(listenfd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 
     struct sockaddr_in addr;
@@ -103,12 +102,12 @@ int main(int argc, char *argv[]){
         fprintf(stderr, "Cach dung: %s [port [idle_timeout_seconds]]\n", argv[0]);
         return 1;
     }
-    signal(SIGPIPE, SIG_IGN);       // Ghi vào socket đã đóng chỉ báo lỗi, không làm chết server
+    signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, on_stop_signal);
     signal(SIGTERM, on_stop_signal);
 
     if(db_connect(DB_DEFAULT_PATH) != 0 || db_exec_file(DB_SCHEMA_PATH) != 0 ||
-       db_exec_file(DB_SEED_PATH) != 0){
+       db_upgrade() != 0 || db_exec_file(DB_SEED_PATH) != 0){
         fprintf(stderr, "[SERVER] Khong mo duoc CSDL. Hay chay tu thu muc goc cua du an.\n");
         db_disconnect();
         return 1;
@@ -126,7 +125,6 @@ int main(int argc, char *argv[]){
     int timer_started = pthread_create(&timer_tid, NULL, timer_thread, NULL) == 0;
     if(timer_started) accept_loop(listenfd, idle_timeout_sec);
 
-    // Chờ các luồng xong rồi mới đóng CSDL
     close(listenfd);
     if(timer_started) pthread_join(timer_tid, NULL);
     session_shutdown_all();

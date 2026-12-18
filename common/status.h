@@ -1,4 +1,3 @@
-/* Mã trạng thái đứng đầu phản hồi của server */
 #ifndef STATUS_H
 #define STATUS_H
 
