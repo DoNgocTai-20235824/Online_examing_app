@@ -1,9 +1,3 @@
-# make           biên dịch server_app và client_app
-# make test      chạy toàn bộ unit test
-# make coverage  chạy unit test và đo độ phủ, báo lỗi nếu <= 90%
-# make loadtest  kiểm thử chịu tải (vd: make loadtest CLIENTS=500 ROOMS=10)
-# make clean     xóa mọi file sinh ra khi biên dịch
-
 CC      = gcc
 CFLAGS  = -Wall -Wextra -g -Icommon -Iserver -Iclient -pthread -MMD -MP
 LDLIBS  = -lsqlite3 -lutil
@@ -12,12 +6,14 @@ BUILD   = build
 COMMON  = common/protocol.c common/framing.c common/message.c common/text.c
 SERVER  = $(wildcard server/*.c server/db/*.c)
 CLIENT  = $(wildcard client/*.c)
-TESTS   = test_common test_db test_session test_handlers test_room test_server test_client
+UNIT_TESTS = test_common test_db test_session test_handlers test_room
+SOURCES = $(SERVER) $(CLIENT) $(COMMON)
 
 CLIENTS = 200
 ROOMS   = 4
 
 objs = $(patsubst %.c,$(BUILD)/$(1)/%.o,$(2))
+COV_OBJS = $(call objs,cov,$(SOURCES))
 
 all: server_app client_app
 
@@ -31,7 +27,7 @@ $(BUILD)/app/%.o: %.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -O2 -c $< -o $@
 
-# Bản dùng cho test: có đo độ phủ, main() được đổi tên để test gọi được
+# Đổi tên hai hàm main để liên kết client và server vào cùng chương trình kiểm thử.
 $(BUILD)/cov/%.o: %.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -O0 --coverage -DPING_INTERVAL_MS=300 $(if $(filter %_main.c,$<),-Dmain=$(basename $(notdir $<))) -c $< -o $@
@@ -43,15 +39,27 @@ $(BUILD)/tests/%.o: tests/%.c
 $(BUILD)/tests/load_test: $(BUILD)/tests/load_test.o $(call objs,app,$(COMMON))
 	$(CC) -pthread -o $@ $^
 
-$(BUILD)/tests/test_%: $(BUILD)/tests/test_%.o $(call objs,cov,$(SERVER) $(CLIENT) $(COMMON))
+$(BUILD)/tests/test_%: $(BUILD)/tests/test_%.o $(COV_OBJS)
 	$(CC) -pthread --coverage -o $@ $^ $(LDLIBS)
 
-test: $(addprefix $(BUILD)/tests/,$(TESTS))
-	@for t in $(TESTS); do ./$(BUILD)/tests/$$t || exit 1; done
+unit: $(addprefix $(BUILD)/tests/,$(UNIT_TESTS) test_client test_server)
+	@for t in $(UNIT_TESTS); do ./$(BUILD)/tests/$$t || exit 1; done
+	@./$(BUILD)/tests/test_server --unit
+	@./$(BUILD)/tests/test_client --unit
+
+integration: $(BUILD)/tests/test_server $(BUILD)/tests/test_client
+	@./$(BUILD)/tests/test_server --integration
+	@./$(BUILD)/tests/test_client --integration
+
+test: unit integration
 
 coverage:
-	@find $(BUILD) -name '*.gcda' -delete 2>/dev/null || true
-	@$(MAKE) --no-print-directory test
+	@rm -f $(COV_OBJS:.o=.gcda)
+	@$(MAKE) --no-print-directory unit
+	@echo "Coverage - unit tests"
+	@sh tests/coverage.sh $(BUILD)/cov 90
+	@$(MAKE) --no-print-directory integration
+	@echo "Coverage - unit + integration"
 	@sh tests/coverage.sh $(BUILD)/cov 90
 
 loadtest: server_app $(BUILD)/tests/load_test
@@ -62,5 +70,5 @@ clean:
 
 -include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
 
-.PHONY: all test coverage loadtest clean
+.PHONY: all unit integration test coverage loadtest clean
 .SECONDARY:

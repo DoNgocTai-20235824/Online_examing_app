@@ -8,7 +8,7 @@ ssize_t readn(int fd, void *buf, size_t n){
     while(left > 0){
         ssize_t got = read(fd, p, left);
         if(got < 0){
-            if(errno == EINTR) continue;    // Bị tín hiệu ngắt: đọc lại
+            if(errno == EINTR) continue;
             return -1;
         }
         if(got == 0) break;

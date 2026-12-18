@@ -1,4 +1,3 @@
-/* Mỗi kết nối client ứng với một ClientSession */
 #ifndef SESSION_H
 #define SESSION_H
 
@@ -9,7 +8,7 @@
 #include <sys/types.h>
 #include <time.h>
 
-#define MAX_CLIENTS 1000        // Số kết nối tối đa cùng lúc (ulimit mặc định là 1024)
+#define MAX_CLIENTS 1000
 
 // Lượt luyện tập đang làm; chỉ luồng của phiên đọc/ghi nên không cần khóa
 typedef struct {
@@ -32,8 +31,8 @@ typedef struct {
     pthread_mutex_t send_lock;              // Mỗi lúc chỉ một luồng ghi vào socket
     int             send_refs;              // Số luồng khác đang gửi tới phiên này
 
-    int last_status;                        // Mã phản hồi của yêu cầu hiện tại (để ghi log)
-    int log_room_id;                        // Phòng liên quan tới yêu cầu hiện tại (để ghi log)
+    int last_status;
+    int log_room_id;
 } ClientSession;
 
 /* @return NULL nếu đã đủ MAX_CLIENTS hoặc server đang tắt */
@@ -44,7 +43,6 @@ void session_free(ClientSession *session);
 
 ssize_t reply(ClientSession *session, uint16_t opcode, const char *text);
 
-/* Gửi "<mã>|<thông báo>" */
 ssize_t reply_status(ClientSession *session, uint16_t opcode, int code, const char *text);
 
 /* @return -1 nếu người đó không trực tuyến */

@@ -60,3 +60,21 @@ void handle_logout(ClientSession *s){
     session_logout(s);
     reply_status(s, OP_LOGOUT, ST_OK, "Bye");
 }
+
+void handle_change_password(ClientSession *s, const char *payload){
+    // Tách bằng '\n' vì mật khẩu không bao giờ chứa ký tự điều khiển
+    char old_password[PASSWORD_MAX_LEN + 1];
+    const char *sep = strchr(payload, '\n');
+    if(!sep || sep - payload > PASSWORD_MAX_LEN || !valid_password(sep + 1)){
+        reply_status(s, OP_CHANGE_PASSWORD, ST_BAD_REQUEST, "Invalid password");
+        return;
+    }
+    size_t len = (size_t)(sep - payload);
+    memcpy(old_password, payload, len);
+    old_password[len] = '\0';
+
+    int code = db_change_password(s->username, old_password, sep + 1);
+    reply_status(s, OP_CHANGE_PASSWORD, code,
+                 code == ST_OK ? "Password changed" :
+                 code == ST_WRONG_LOGIN ? "Wrong current password" : "Server error");
+}

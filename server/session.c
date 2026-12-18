@@ -86,7 +86,6 @@ static ClientSession *find_logged_in(const char *username){
 }
 
 ssize_t session_reply_by_username(const char *username, uint16_t opcode, const char *text){
-    // Tăng send_refs để phiên không bị giải phóng trong lúc gửi
     pthread_mutex_lock(&g_table_lock);
     ClientSession *target = find_logged_in(username);
     if(target) target->send_refs++;
@@ -118,6 +117,9 @@ int session_login(ClientSession *session, int user_id, const char *username){
 void session_logout(ClientSession *session){
     pthread_mutex_lock(&g_table_lock);
     session->is_authenticated = 0;
+    // Chờ gửi xong thông báo cho người cũ trước khi cho đổi tài khoản trên socket này.
+    while(session->send_refs > 0)
+        pthread_cond_wait(&g_table_changed, &g_table_lock);
     session->user_id = -1;
     session->username[0] = '\0';
     session->current_room_id = -1;

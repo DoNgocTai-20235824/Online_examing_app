@@ -1,7 +1,7 @@
 -- Chạy lại nhiều lần không làm sai lệch dữ liệu
 PRAGMA foreign_keys = ON;
 
--- password_hash: SHA-256 dạng hex
+-- password_hash: "<salt>$<SHA-256>" dạng hex
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     username      TEXT    NOT NULL UNIQUE,
@@ -11,6 +11,19 @@ CREATE TABLE IF NOT EXISTS users (
     created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS subjects (
+    id   INTEGER PRIMARY KEY,
+    name TEXT    NOT NULL UNIQUE
+);
+
+-- Lĩnh vực: phần nhỏ của một môn học
+CREATE TABLE IF NOT EXISTS topics (
+    code       TEXT    PRIMARY KEY,
+    subject_id INTEGER NOT NULL REFERENCES subjects(id),
+    name       TEXT    NOT NULL
+);
+
+-- topic: mã lĩnh vực trong bảng topics
 CREATE TABLE IF NOT EXISTS questions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     content    TEXT    NOT NULL,
@@ -24,6 +37,7 @@ CREATE TABLE IF NOT EXISTS questions (
     topic      TEXT
 );
 
+-- subject_id NULL: lấy câu hỏi ngẫu nhiên từ mọi môn
 -- status: waiting -> running -> finished
 CREATE TABLE IF NOT EXISTS rooms (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +48,8 @@ CREATE TABLE IF NOT EXISTS rooms (
     status         TEXT    NOT NULL DEFAULT 'waiting'
                            CHECK (status IN ('waiting', 'running', 'finished')),
     start_time     DATETIME,
-    created_at     DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+    subject_id     INTEGER REFERENCES subjects(id)
 );
 
 CREATE TABLE IF NOT EXISTS results (

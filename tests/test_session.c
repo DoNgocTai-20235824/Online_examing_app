@@ -1,4 +1,3 @@
-/* Kiểm thử phiên làm việc, kiểm soát quyền và ghi log */
 #include "logger.h"
 #include "status.h"
 #include "test_util.h"
@@ -22,15 +21,17 @@ static void test_login(void){
     /* Chưa đăng nhập chỉ được đăng ký, đăng nhập và PING */
     uint16_t open_ops[] = {OP_REGISTER, OP_LOGIN, OP_PING};
     uint16_t closed_ops[] = {OP_LOGOUT, OP_PRACTICE_REQ, OP_PRACTICE_SUBMIT, OP_CREATE_ROOM,
-                             OP_LIST_ROOMS, OP_JOIN_ROOM, OP_START_EXAM, OP_SUBMIT_EXAM, OP_VIEW_RESULT, 777};
+                             OP_LIST_ROOMS, OP_JOIN_ROOM, OP_START_EXAM, OP_SUBMIT_EXAM, OP_VIEW_RESULT,
+                             OP_CHANGE_PASSWORD, OP_LEAVE_ROOM, OP_RESUME_EXAM, OP_SAVE_ANSWERS, 777};
+    size_t closed_count = sizeof(closed_ops) / sizeof(closed_ops[0]);
     for(int i = 0; i < 3; i++) CHECK(check_permission(a.session, open_ops[i]) == ST_OK);
-    for(int i = 0; i < 10; i++) CHECK(check_permission(a.session, closed_ops[i]) == ST_NOT_LOGGED_IN);
+    for(size_t i = 0; i < closed_count; i++) CHECK(check_permission(a.session, closed_ops[i]) == ST_NOT_LOGGED_IN);
 
     /* Một tài khoản chỉ đăng nhập ở một nơi */
     CHECK(session_login(a.session, 1, "alice") == 0);
     CHECK(session_login(b.session, 1, "alice") == -1);
     CHECK(!b.session->is_authenticated);
-    for(int i = 0; i < 10; i++) CHECK(check_permission(a.session, closed_ops[i]) == ST_OK);
+    for(size_t i = 0; i < closed_count; i++) CHECK(check_permission(a.session, closed_ops[i]) == ST_OK);
 
     /* Nhiều luồng cùng gửi: các gói không bị trộn vào nhau */
     memset(g_big, 'x', sizeof(g_big) - 1);
@@ -48,13 +49,11 @@ static void test_login(void){
     CHECK(a.session->last_status == ST_WRONG_LOGIN);
     CHECK(reply(a.session, OP_PONG, "PONG") > 0 && a.session->last_status == ST_OK);
 
-    /* Đăng xuất thì đăng nhập được ở nơi khác */
     a.session->practice.active = 1;
     session_logout(a.session);
     CHECK(!a.session->is_authenticated && !a.session->practice.active);
     CHECK(session_login(b.session, 1, "alice") == 0);
 
-    /* Đầu kia đã đóng: gửi báo lỗi */
     close(b.fd);
     CHECK(reply(b.session, OP_PONG, "PONG") == -1);
     int fd = b.session->sockfd;
@@ -73,16 +72,16 @@ static void test_table_full_and_shutdown(void){
     static ClientSession *all[MAX_CLIENTS];
     Peer p = peer_open();
     for(int i = 1; i < MAX_CLIENTS; i++) CHECK((all[i] = session_alloc(-1)) != NULL);
-    CHECK(session_alloc(-1) == NULL);               // Đã đủ MAX_CLIENTS phiên
+    CHECK(session_alloc(-1) == NULL);
     for(int i = 1; i < MAX_CLIENTS; i++) session_free(all[i]);
 
     session_shutdown_all();
     char byte;
-    CHECK(read(p.fd, &byte, 1) == 0);               // Client thấy kết nối bị đóng
-    CHECK(session_alloc(-1) == NULL);               // Đang tắt: không nhận phiên mới
+    CHECK(read(p.fd, &byte, 1) == 0);
+    CHECK(session_alloc(-1) == NULL);
     pthread_t tid;
     pthread_create(&tid, NULL, free_later, p.session);
-    session_wait_all_closed();                      // Chờ đến khi phiên cuối cùng được gỡ
+    session_wait_all_closed();
     pthread_join(tid, NULL);
 }
 
@@ -109,6 +108,8 @@ static void test_logger(void){
 
     for(int op = 0; op <= 101; op++) CHECK(opcode_name((uint16_t)op)[0] != '\0');
     CHECK_STR(opcode_name(OP_SUBMIT_EXAM), "SUBMIT_EXAM");
+    CHECK_STR(opcode_name(OP_RESUME_EXAM), "RESUME_EXAM");
+    CHECK_STR(opcode_name(OP_SAVE_ANSWERS), "SAVE_ANSWERS");
     CHECK_STR(opcode_name(777), "UNKNOWN");
 }
 

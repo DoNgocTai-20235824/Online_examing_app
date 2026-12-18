@@ -41,6 +41,12 @@ const char *opcode_name(uint16_t opcode){
         case OP_LOGOUT:          return "LOGOUT";
         case OP_PRACTICE_SUBMIT: return "PRACTICE_SUBMIT";
         case OP_VIEW_RESULT:     return "VIEW_RESULT";
+        case OP_CHANGE_PASSWORD: return "CHANGE_PASSWORD";
+        case OP_LEAVE_ROOM:      return "LEAVE_ROOM";
+        case OP_RESUME_EXAM:     return "RESUME_EXAM";
+        case OP_SAVE_ANSWERS:    return "SAVE_ANSWERS";
+        case OP_LIST_SUBJECTS:   return "LIST_SUBJECTS";
+        case OP_ROOM_CANCELLED:  return "ROOM_CANCELLED";
         case OP_EXAM_QUESTION:   return "EXAM_QUESTION";
         case OP_EXAM_RESULT:     return "EXAM_RESULT";
         case OP_ERROR:           return "ERROR";

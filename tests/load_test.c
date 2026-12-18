@@ -1,17 +1,17 @@
-/* Kiểm thử chịu tải: load_test [số client] [số phòng]
-   Mọi client cùng lúc đi qua từng giai đoạn. Đạt khi không có lỗi, mọi phòng đủ kết quả
-   và server vẫn phục vụ tốt. */
 #include "room.h"
 #include "test_util.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/resource.h>
 
 #define BURST_REQUESTS 50
 #define QUESTIONS      50
+#define MAX_RESULT_DELAY_MS 5000        // Client thật chỉ chờ điểm 5 giây sau khi hết giờ
 
-enum { CONNECT, REGISTER, LOGIN, JOIN, EXAM, SUBMIT, RESULT, BURST, PHASES };
+enum { CONNECT, REGISTER, LOGIN, CREATE, JOIN, EXAM, SAVE, SUBMIT, WAIT_END, RESULT, BURST, PHASES };
 static const char *PHASE_NAMES[PHASES] = {
-    "Ket noi", "Dang ky", "Dang nhap", "Vao phong", "Nhan de thi", "Nop bai", "Xem ket qua", "Gui don dap"
+    "Ket noi", "Dang ky", "Dang nhap", "Tao phong", "Vao phong", "Nhan de thi", "Luu nhap", "Nop bai",
+    "Cho het gio", "Xem ket qua", "Gui don dap"
 };
 
 typedef struct {
@@ -22,9 +22,14 @@ typedef struct {
 
 static int g_port, g_clients, g_rooms;
 static int g_room_ids[MAX_ROOMS];
-static double g_started[MAX_ROOMS];         // Lúc chủ phòng gửi lệnh bắt đầu
+static _Atomic double g_started[MAX_ROOMS];
 static double g_phase_begin[PHASES], g_phase_end[PHASES];
 static pthread_barrier_t g_barrier;
+
+/* Một nửa nộp sớm, một nửa chỉ lưu nháp để server phải tự thu bài khi hết giờ */
+static int submits_early(int index){
+    return index / g_rooms % 2 == 0;
+}
 
 static double now_ms(void){
     struct timespec t;
@@ -41,7 +46,6 @@ static void begin_phase(int phase){
     pthread_barrier_wait(&g_barrier);
 }
 
-/* @return Phần phản hồi nếu đúng opcode và bắt đầu bằng prefix; NULL nếu lỗi */
 static const char *receive(LoadClient *c, int fd, uint16_t opcode, const char *prefix){
     static __thread char buf[MAX_PAYLOAD_SIZE + 1];
     Header hdr;
@@ -54,8 +58,9 @@ static const char *receive(LoadClient *c, int fd, uint16_t opcode, const char *p
 static const char *call(LoadClient *c, int fd, uint16_t opcode, const char *payload,
                         const char *prefix, double *ms){
     double begin = now_ms();
-    send_msg(fd, opcode, payload, (uint32_t)strlen(payload));
-    const char *text = receive(c, fd, opcode == OP_PING ? OP_PONG : opcode, prefix);
+    const char *text = NULL;
+    if(send_msg(fd, opcode, payload, (uint32_t)strlen(payload)) < 0) c->errors++;
+    else text = receive(c, fd, opcode == OP_PING ? OP_PONG : opcode, prefix);
     *ms = now_ms() - begin;
     return text;
 }
@@ -71,7 +76,7 @@ static void *client_thread(void *arg){
     double begin = now_ms();
     struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons((uint16_t)g_port) };
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    struct timeval timeout = { .tv_sec = 30 };
+    struct timeval timeout = { .tv_sec = MIN_EXAM_SECONDS + 15 };
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     if(connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) c->errors++;
@@ -83,16 +88,16 @@ static void *client_thread(void *arg){
     begin_phase(LOGIN);
     call(c, fd, OP_LOGIN, text, "100|", &c->ms[LOGIN]);
 
-    if(is_owner){                           // Chủ phòng tạo phòng trước khi mọi người vào
-        double unused;
-        snprintf(text, sizeof(text), "Phong %d|%d|600", room, QUESTIONS);
-        reply_text = call(c, fd, OP_CREATE_ROOM, text, "100|", &unused);
-        if(reply_text) g_room_ids[room] = atoi(strrchr(reply_text, '|') + 1);
+    begin_phase(CREATE);
+    if(is_owner){
+        snprintf(text, sizeof(text), "Phong %d|%d|%d", room, QUESTIONS, MIN_EXAM_SECONDS);
+        reply_text = call(c, fd, OP_CREATE_ROOM, text, "100|Room created|", &c->ms[CREATE]);
+        if(reply_text && !parse_int(strrchr(reply_text, '|') + 1, 1, INT_MAX, &g_room_ids[room]))
+            c->errors++;
     }
     begin_phase(JOIN);
     snprintf(text, sizeof(text), "%d", g_room_ids[room]);
-    if(is_owner) call(c, fd, OP_PING, "", "PONG", &c->ms[JOIN]);
-    else         call(c, fd, OP_JOIN_ROOM, text, "100|", &c->ms[JOIN]);
+    if(!is_owner) call(c, fd, OP_JOIN_ROOM, text, "100|Joined room", &c->ms[JOIN]);
 
     begin_phase(EXAM);
     if(is_owner){
@@ -100,19 +105,37 @@ static void *client_thread(void *arg){
         send_msg(fd, OP_START_EXAM, "", 0);
         receive(c, fd, OP_START_EXAM, "100|");
     }
-    snprintf(expected, sizeof(expected), "100|%d|600\n", QUESTIONS);
+    snprintf(expected, sizeof(expected), "100|%d|%d\n", QUESTIONS, MIN_EXAM_SECONDS);
     receive(c, fd, OP_EXAM_QUESTION, expected);
     c->ms[EXAM] = now_ms() - g_started[room];
 
     char answers[QUESTIONS + 1];
     for(int i = 0; i < QUESTIONS; i++) answers[i] = (char)('A' + (c->index + i) % 4);
     answers[QUESTIONS] = '\0';
+    begin_phase(SAVE);
+    call(c, fd, OP_SAVE_ANSWERS, answers, "100|Saved", &c->ms[SAVE]);
     begin_phase(SUBMIT);
-    call(c, fd, OP_SUBMIT_EXAM, answers, "100|", &c->ms[SUBMIT]);
+    if(submits_early(c->index))
+        call(c, fd, OP_SUBMIT_EXAM, answers, "100|Submitted", &c->ms[SUBMIT]);
+
+    // Chờ hết giờ thật, không tính thời gian thi vào độ trễ của lệnh nộp bài.
+    begin_phase(WAIT_END);
+    int score = -1, total, id;
+    reply_text = receive(c, fd, OP_EXAM_RESULT, "100|");
+    if(reply_text && (sscanf(reply_text, "100|%d|%d|%d", &score, &total, &id) != 3 ||
+                      id != g_room_ids[room] || total != QUESTIONS || score < 0 || score > total ||
+                      now_ms() - g_started[room] < (MIN_EXAM_SECONDS - 1) * 1000))
+        c->errors++;
+    // Server tính hạn nộp theo giây tròn nên có thể sớm hơn mốc này dưới 1 giây.
+    double delay = now_ms() - g_started[room] - MIN_EXAM_SECONDS * 1000;
+    c->ms[WAIT_END] = delay > 0 ? delay : 0;
+    if(delay > MAX_RESULT_DELAY_MS) c->errors++;
 
     begin_phase(RESULT);
     snprintf(expected, sizeof(expected), "100|%d\n", members);
-    call(c, fd, OP_VIEW_RESULT, text, expected, &c->ms[RESULT]);
+    reply_text = call(c, fd, OP_VIEW_RESULT, text, expected, &c->ms[RESULT]);
+    snprintf(expected, sizeof(expected), "\nload_%d|%d|%d|", c->index, score, QUESTIONS);
+    if(reply_text && !strstr(reply_text, expected)) c->errors++;
 
     begin_phase(BURST);
     for(int i = 0; i < BURST_REQUESTS; i++)
@@ -134,7 +157,7 @@ static void print_phase(int phase, double *samples, int n){
     for(int i = 0; i < n; i++) sum += samples[i];
     double seconds = (g_phase_end[phase] - g_phase_begin[phase]) / 1000;
     printf("  %-13s %9d %9.1f %9.1f %9.1f %9.1f %12.0f\n", PHASE_NAMES[phase], n, sum / n,
-           samples[n / 2], samples[n * 95 / 100], samples[n - 1], n / seconds);
+           samples[(n - 1) / 2], samples[(n * 95 - 1) / 100], samples[n - 1], n / seconds);
 }
 
 int main(int argc, char *argv[]){
@@ -145,7 +168,7 @@ int main(int argc, char *argv[]){
                 argv[0], MAX_CLIENTS - 1, MAX_ROOMS, MAX_ROOM_MEMBERS);
         return 2;
     }
-    struct rlimit limit;                    // Mỗi client cần một socket
+    struct rlimit limit;
     getrlimit(RLIMIT_NOFILE, &limit);
     limit.rlim_cur = limit.rlim_max;
     setrlimit(RLIMIT_NOFILE, &limit);
@@ -157,6 +180,7 @@ int main(int argc, char *argv[]){
     g_port = free_port();
     snprintf(port_text, sizeof(port_text), "%d", g_port);
     pid_t server = fork();
+    CHECK(server >= 0);
     if(server == 0){
         if(!freopen("/dev/null", "w", stdout)) _exit(1);
         execl(server_path, "server_app", port_text, (char *)NULL);
@@ -182,12 +206,27 @@ int main(int argc, char *argv[]){
            g_clients, g_rooms, QUESTIONS);
     printf("  %-13s %9s %9s %9s %9s %9s %12s\n", "Giai doan", "yeu cau", "TB", "p50", "p95", "max", "yeu cau/giay");
     for(int phase = 0; phase < BURST; phase++){
-        for(int i = 0; i < g_clients; i++) samples[i] = clients[i].ms[phase];
-        print_phase(phase, samples, g_clients);
+        if(phase == WAIT_END) continue;
+        int n = 0;
+        for(int i = 0; i < g_clients; i++){
+            if((phase == JOIN && i < g_rooms) || (phase == CREATE && i >= g_rooms) ||
+               (phase == SUBMIT && !submits_early(i))) continue;
+            samples[n++] = clients[i].ms[phase];
+        }
+        if(n > 0) print_phase(phase, samples, n);
     }
     for(int i = 0; i < g_clients; i++)
         memcpy(samples + i * BURST_REQUESTS, clients[i].burst_ms, sizeof(clients[i].burst_ms));
     print_phase(BURST, samples, g_clients * BURST_REQUESTS);
+
+    int collected = 0;
+    double latest = 0;
+    for(int i = 0; i < g_clients; i++){
+        collected += !submits_early(i);
+        if(clients[i].ms[WAIT_END] > latest) latest = clients[i].ms[WAIT_END];
+    }
+    printf("  Server tu thu %d bai khi het gio, nguoi cuoi nhan diem sau han %.0f ms (cho phep %d ms)\n",
+           collected, latest, MAX_RESULT_DELAY_MS);
 
     int alive = waitpid(server, NULL, WNOHANG) == 0;
     int clean_exit = alive && stop_server(server) == 0;

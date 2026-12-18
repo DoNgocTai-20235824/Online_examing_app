@@ -41,7 +41,6 @@ static int g_checks __attribute__((unused));
 #define STARTS_WITH(s, prefix) (strncmp((s), (prefix), strlen(prefix)) == 0)
 #define TEST_PASS() fprintf(stderr, "PASS %-22s %4d phép kiểm tra\n", __FILE__, g_checks)
 
-/* Log của server in ra stdout, không cần khi chạy test */
 __attribute__((unused)) static void silence_stdout(void){
     CHECK(freopen("/dev/null", "w", stdout) != NULL);
 }
@@ -97,28 +96,31 @@ __attribute__((unused)) static int free_port(void){
     return ntohs(addr.sin_port);
 }
 
-/* Tạo thư mục tạm có database/schema.sql, seed.sql và chuyển vào đó */
+/* Chỉ dùng hai tệp SQL, không sao chép dữ liệu của người dùng. */
 __attribute__((unused)) static void enter_temp_dir(char dir[32]){
-    char cmd[PATH_MAX + 64];
+    char schema[PATH_MAX], seed[PATH_MAX];
+    CHECK(realpath(DB_SCHEMA_PATH, schema) != NULL && realpath(DB_SEED_PATH, seed) != NULL);
     strcpy(dir, "/tmp/exam-test-XXXXXX");
     CHECK(mkdtemp(dir) != NULL);
-    snprintf(cmd, sizeof(cmd), "cp -r database %s/ && rm -f %s/database/*.db", dir, dir);
-    CHECK(system(cmd) == 0);
     CHECK(chdir(dir) == 0);
+    CHECK(mkdir("database", 0700) == 0);
+    CHECK(symlink(schema, DB_SCHEMA_PATH) == 0 && symlink(seed, DB_SEED_PATH) == 0);
 }
 
 __attribute__((unused)) static void remove_temp_dir(const char *dir){
-    char cmd[64];
-    CHECK(chdir("/") == 0);
-    CHECK(strncmp(dir, "/tmp/exam-test-", 15) == 0);
-    snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-    CHECK(system(cmd) == 0);
+    char here[PATH_MAX];
+    CHECK(getcwd(here, sizeof(here)) && strcmp(here, dir) == 0 && STARTS_WITH(dir, "/tmp/exam-test-"));
+    CHECK(unlink(DB_SCHEMA_PATH) == 0 && unlink(DB_SEED_PATH) == 0);
+    CHECK(unlink(DB_DEFAULT_PATH) == 0 || errno == ENOENT);
+    CHECK(unlink("server.log") == 0 || errno == ENOENT);
+    CHECK(rmdir("database") == 0);
+    CHECK(chdir("/") == 0 && rmdir(dir) == 0);
 }
 
 __attribute__((unused)) static int connect_to(int port){
     struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    for(int i = 0; i < 100; i++){               // Server cần chút thời gian để khởi động
+    for(int i = 0; i < 100; i++){
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         if(connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) return fd;
         close(fd);
@@ -135,6 +137,7 @@ __attribute__((unused)) static const char *request(int fd, uint16_t opcode, cons
 
 __attribute__((unused)) static pid_t start_server(int port, const char *idle_timeout){
     pid_t pid = fork();
+    CHECK(pid >= 0);
     if(pid == 0){
         char port_text[16];
         snprintf(port_text, sizeof(port_text), "%d", port);
@@ -152,7 +155,7 @@ __attribute__((unused)) static int wait_exit(pid_t pid){
 }
 
 __attribute__((unused)) static int stop_server(pid_t pid){
-    kill(pid, SIGINT);
+    CHECK(pid > 0 && kill(pid, SIGINT) == 0);
     return wait_exit(pid);
 }
 

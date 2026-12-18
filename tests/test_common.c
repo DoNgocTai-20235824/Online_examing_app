@@ -1,4 +1,3 @@
-/* Kiểm thử phần dùng chung: xử lý truyền dòng, đóng gói thông điệp, xử lý chuỗi */
 #include "framing.h"
 #include "test_util.h"
 #include "text.h"
@@ -23,7 +22,6 @@ static void test_framing(void){
     char buf[64];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
 
-    /* Dữ liệu bị xé nhỏ: readn vẫn đọc đủ */
     SlowWriter w = { fds[0], "hello world", 11 };
     pthread_t tid;
     pthread_create(&tid, NULL, slow_writer, &w);
@@ -53,7 +51,6 @@ static void test_framing(void){
     memset(&timer, 0, sizeof(timer));
     setitimer(ITIMER_REAL, &timer, NULL);
 
-    /* Đối phương đóng giữa chừng: trả về số byte đã đọc được */
     CHECK(writen(fds[0], "abc", 3) == 3);
     close(fds[0]);
     CHECK(readn(fds[1], buf, 10) == 3);
@@ -79,13 +76,13 @@ static void test_message(void){
     CHECK(hdr.opcode == OP_LOGOUT);
     CHECK_STR(buf, "");
 
-    /* Header đi trên mạng theo thứ tự big-endian */
     unsigned char raw[6];
     CHECK(send_msg(fds[0], 0x0102, "", 0) == 6);
     CHECK(readn(fds[1], raw, 6) == 6);
     CHECK(raw[3] == 0 && raw[4] == 1 && raw[5] == 2);
 
-    /* Tham số sai */
+    CHECK(send_msg(fds[0], OP_SUBMIT_EXAM, "AB\0C", 4) == 10);
+    CHECK(recv_msg(fds[1], &hdr, buf, sizeof(buf)) == -1);
     CHECK(send_msg(fds[0], OP_LOGIN, NULL, 5) == -1);
     CHECK(send_msg(fds[0], OP_LOGIN, buf, MAX_PAYLOAD_SIZE + 1) == -1);
 
@@ -124,6 +121,7 @@ static void test_text(void){
 
     char buf[8];
     size_t len = 0;
+    CHECK(!text_append(buf, 0, &len, "abc") && len == 0);
     CHECK(text_append(buf, sizeof(buf), &len, "%d|", 12) && len == 3);
     CHECK(!text_append(buf, sizeof(buf), &len, "qua dai"));
     CHECK_STR(buf, "12|");
@@ -133,6 +131,9 @@ static void test_text(void){
     CHECK(!valid_username("0123456789012345678901234567890x"));
     CHECK(valid_password("a|b c") && !valid_password("") && !valid_password("a\tb"));
     CHECK(valid_room_name("Phòng 1") && !valid_room_name("a|b") && !valid_room_name(""));
+    CHECK(!valid_room_name("    ") && !valid_room_name("abc\n"));
+    CHECK(valid_answers("AB-CD", 5) && valid_answers("---", 3));
+    CHECK(!valid_answers("", 0) && !valid_answers("AB", 1) && !valid_answers("Ax", 2));
     char long_name[ROOM_NAME_MAX + 2];
     memset(long_name, 'a', sizeof(long_name));
     long_name[ROOM_NAME_MAX + 1] = '\0';

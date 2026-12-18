@@ -21,4 +21,7 @@ void db_unlock(void);
 
 int db_exec_file(const char *sql_path);
 
+/* Thêm cột còn thiếu cho CSDL tạo từ bản cũ. Gọi sau khi chạy schema.sql. */
+int db_upgrade(void);
+
 #endif

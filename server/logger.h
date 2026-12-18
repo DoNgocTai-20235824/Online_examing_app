@@ -1,5 +1,3 @@
-/* Mỗi yêu cầu một dòng log, vd:
-   [2026-11-29 14:05:40] ip=127.0.0.1 user=alice opcode=6(START_EXAM) room=3 result=100 */
 #ifndef LOGGER_H
 #define LOGGER_H
 
@@ -17,7 +15,6 @@ const char *opcode_name(uint16_t opcode);
 void log_request(const char *ip, const char *user, uint16_t opcode, int room_id,
                  int result);
 
-/* Sự kiện do server tự phát sinh, vd phòng hết giờ */
 void log_event(const char *event, int room_id, const char *user, const char *detail);
 
 #endif

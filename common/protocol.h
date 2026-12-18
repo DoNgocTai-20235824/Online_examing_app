@@ -13,28 +13,30 @@
 #define MAX_PRACTICE_QUESTIONS 20
 #define MIN_EXAM_SECONDS       30
 #define MAX_EXAM_SECONDS       3600
-#define ANSWER_BLANK           '-'       // Câu bỏ trống trong bài làm, vd "AB-DC"
+#define ANSWER_BLANK           '-'
 
 // Mã lệnh. Server trả lời bằng chính mã của yêu cầu (riêng PING -> PONG).
 typedef enum {
-    // Tài khoản
-    OP_REGISTER        = 1,     // "username|password"
-    OP_LOGIN           = 2,     // "username|password"
+    OP_REGISTER        = 1,
+    OP_LOGIN           = 2,
     OP_LOGOUT          = 9,
-    // Luyện tập
-    OP_PRACTICE_REQ    = 8,     // "số câu|all/easy/medium/hard"
-    OP_PRACTICE_SUBMIT = 10,    // "AB-DC"
-    // Phòng thi
-    OP_CREATE_ROOM     = 3,     // "tên|số câu|số giây"
+    OP_CHANGE_PASSWORD = 12,    // "mật khẩu cũ\nmật khẩu mới" (mật khẩu được phép chứa '|')
+    OP_PRACTICE_REQ    = 8,     // "số câu|all/easy/medium/hard[|mã môn]"
+    OP_PRACTICE_SUBMIT = 10,
+    OP_CREATE_ROOM     = 3,     // "tên|số câu|số giây[|mã môn]", bỏ trống hoặc 0: ngẫu nhiên mọi môn
     OP_LIST_ROOMS      = 4,
-    OP_JOIN_ROOM       = 5,     // "mã phòng"
+    OP_JOIN_ROOM       = 5,
     OP_START_EXAM      = 6,
-    OP_SUBMIT_EXAM     = 7,     // "AB-DC"
-    OP_VIEW_RESULT     = 11,    // "mã phòng"
+    OP_SUBMIT_EXAM     = 7,     // "AB-DC", xác nhận đã nhận bài, điểm trả qua OP_EXAM_RESULT
+    OP_VIEW_RESULT     = 11,
+    OP_LEAVE_ROOM      = 13,    // Thí sinh rời phòng chờ; chủ phòng thì hủy phòng
+    OP_RESUME_EXAM     = 14,
+    OP_SAVE_ANSWERS    = 15,    // "AB-DC", thay bản nháp của chính mình
+    OP_LIST_SUBJECTS   = 16,    // Trả "100|số môn" rồi mỗi dòng "mã|tên|số câu"
     // Server chủ động gửi
-    OP_EXAM_QUESTION   = 20,    // Đề thi, khi chủ phòng bắt đầu
-    OP_EXAM_RESULT     = 21,    // Số câu đúng, khi hết giờ
-    // Khác
+    OP_EXAM_QUESTION   = 20,
+    OP_EXAM_RESULT     = 21,    // "100|đúng|tổng|mã phòng" khi hết giờ
+    OP_ROOM_CANCELLED  = 22,    // "100|mã phòng", khi chủ phòng hủy phòng
     OP_ERROR           = 99,
     OP_PING            = 100,
     OP_PONG            = 101

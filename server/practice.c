@@ -1,17 +1,21 @@
 #include "practice.h"
 #include "exam.h"
 #include "status.h"
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
-/* Tách "số câu|mức độ"; mức độ "all" -> NULL (không lọc) */
-static int parse_request(const char *payload, int *count, const char **difficulty){
+static int parse_request(const char *payload, int *count, const char **difficulty,
+                         int *subject_id){
     static const char *levels[] = {"easy", "medium", "hard"};
-    char buf[32], *fields[2];
+    char buf[32], *fields[3];
     if(strlen(payload) >= sizeof(buf)) return 0;
     strcpy(buf, payload);
-    if(!split_fields(buf, fields, 2) ||
-       !parse_int(fields[0], 1, MAX_PRACTICE_QUESTIONS, count)) return 0;
+    int columns = count_fields(buf);
+    *subject_id = ANY_SUBJECT;
+    if((columns != 2 && columns != 3) || !split_fields(buf, fields, columns) ||
+       !parse_int(fields[0], 1, MAX_PRACTICE_QUESTIONS, count) ||
+       (columns == 3 && !parse_int(fields[2], ANY_SUBJECT, INT_MAX, subject_id))) return 0;
 
     *difficulty = NULL;
     if(strcmp(fields[1], "all") == 0) return 1;
@@ -21,18 +25,24 @@ static int parse_request(const char *payload, int *count, const char **difficult
 }
 
 void handle_practice_req(ClientSession *s, const char *payload){
-    int count;
+    int count, subject_id;
     const char *difficulty;
-    if(!parse_request(payload, &count, &difficulty)){
+    if(!parse_request(payload, &count, &difficulty, &subject_id)){
         reply_status(s, OP_PRACTICE_REQ, ST_BAD_REQUEST, "Expected count|all/easy/medium/hard");
         return;
     }
 
     Question questions[MAX_PRACTICE_QUESTIONS];
     char response[MAX_PAYLOAD_SIZE + 1];
-    int got = db_get_random_questions(count, difficulty, questions);
-    int duration = got * PRACTICE_SEC_PER_QUESTION;
-    if(got <= 0 || !exam_format(questions, got, duration, response, sizeof(response))){
+    int got = db_get_random_questions(count, difficulty, subject_id, questions);
+    if(got >= 0 && got < count){
+        char text[64];
+        snprintf(text, sizeof(text), "Available|%d", got);
+        reply_status(s, OP_PRACTICE_REQ, ST_NOT_ENOUGH_QUESTIONS, text);
+        return;
+    }
+    int duration = count * PRACTICE_SEC_PER_QUESTION;
+    if(got < 0 || !exam_format(questions, count, duration, response, sizeof(response))){
         reply_status(s, OP_PRACTICE_REQ, ST_UNKNOWN_ERROR, "No questions available");
         return;
     }
@@ -60,6 +70,6 @@ void handle_practice_submit(ClientSession *s, const char *payload){
     }
     char response[64];
     snprintf(response, sizeof(response), "%d|%d|%d|%s", ST_OK, score, p->count, p->answers);
-    p->active = 0;                          // Mỗi đề chỉ nộp được một lần
+    p->active = 0;
     reply(s, OP_PRACTICE_SUBMIT, response);
 }

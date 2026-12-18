@@ -1,4 +1,3 @@
-/* Xử lý chuỗi dùng chung cho server và client */
 #ifndef TEXT_H
 #define TEXT_H
 
@@ -17,17 +16,20 @@ char *trim(char *s);
 /* Tách tại chỗ theo '|'. @return 1 nếu có đúng count trường */
 int split_fields(char *line, char **fields, int count);
 
+/* Số trường khi tách theo '|' */
+int count_fields(const char *line);
+
 /* Nối kiểu printf. @return 1 nếu đã nối; 0 nếu không đủ chỗ (buf giữ nguyên) */
 int text_append(char *buf, size_t cap, size_t *len, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
 
-/* 3-31 ký tự: chữ không dấu, số, '_', '.', '-' */
 int valid_username(const char *s);
 
-/* 1-64 byte, không có ký tự điều khiển */
 int valid_password(const char *s);
 
-/* 1-63 byte, không có '|' và ký tự điều khiển */
 int valid_room_name(const char *s);
+
+/* Mỗi câu có đúng một lựa chọn A..D hoặc '-' nếu bỏ trống. */
+int valid_answers(const char *answers, int count);
 
 #endif

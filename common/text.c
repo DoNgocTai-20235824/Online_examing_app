@@ -1,4 +1,5 @@
 #include "text.h"
+#include "protocol.h"
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,7 +11,7 @@ int parse_int(const char *text, int min, int max, int *out){
     for(; *text; text++){
         if(!isdigit((unsigned char)*text)) return 0;
         value = value * 10 + (*text - '0');
-        if(value > max) return 0;           // Dừng sớm để không tràn số
+        if(value > max) return 0;
     }
     if(value < min) return 0;
     *out = (int)value;
@@ -36,7 +37,14 @@ int split_fields(char *line, char **fields, int count){
     return strchr(line, '|') == NULL;
 }
 
+int count_fields(const char *line){
+    int n = 1;
+    for(; *line; line++) n += *line == '|';
+    return n;
+}
+
 int text_append(char *buf, size_t cap, size_t *len, const char *fmt, ...){
+    if(*len >= cap) return 0;
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf + *len, cap - *len, fmt, ap);
@@ -59,7 +67,6 @@ int valid_username(const char *s){
     return 1;
 }
 
-/* Dài 1..max byte, không có ký tự điều khiển và ký tự forbidden */
 static int printable_text(const char *s, size_t max, char forbidden){
     size_t len = strlen(s);
     if(len == 0 || len > max) return 0;
@@ -73,5 +80,12 @@ int valid_password(const char *s){
 }
 
 int valid_room_name(const char *s){
-    return printable_text(s, ROOM_NAME_MAX, '|');
+    return printable_text(s, ROOM_NAME_MAX, '|') && s[strspn(s, " ")] != '\0';
+}
+
+int valid_answers(const char *answers, int count){
+    if(count < 1 || strlen(answers) != (size_t)count) return 0;
+    for(int i = 0; i < count; i++)
+        if(answers[i] != ANSWER_BLANK && (answers[i] < 'A' || answers[i] > 'D')) return 0;
+    return 1;
 }

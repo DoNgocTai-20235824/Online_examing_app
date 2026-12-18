@@ -94,3 +94,17 @@ int db_exec_file(const char *sql_path){
     }
     return 0;
 }
+
+int db_upgrade(void){
+    int ok = 0;
+    db_lock();
+    if(g_db){
+        sqlite3_stmt *st = NULL;
+        ok = sqlite3_prepare_v2(g_db, "SELECT subject_id FROM rooms;", -1, &st, NULL) == SQLITE_OK ||
+             sqlite3_exec(g_db, "ALTER TABLE rooms ADD COLUMN subject_id INTEGER REFERENCES subjects(id);",
+                          NULL, NULL, NULL) == SQLITE_OK;
+        sqlite3_finalize(st);
+    }
+    db_unlock();
+    return ok ? 0 : -1;
+}
