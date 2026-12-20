@@ -60,6 +60,13 @@ static void *timer_thread(void *arg){
     return NULL;
 }
 
+static void log_startup_count(const char *event, int count){
+    if(count == 0) return;
+    char detail[32];
+    snprintf(detail, sizeof(detail), "count=%d", count);
+    log_event(event, -1, NULL, detail);
+}
+
 static int open_listen_socket(int port){
     int listenfd = socket(AF_INET, SOCK_STREAM, 0);
     if(listenfd < 0) return -1;
@@ -121,12 +128,8 @@ int main(int argc, char *argv[]){
     }
     logger_init(LOG_DEFAULT_PATH);
     // Chỉ làm khi đã giữ được cổng, để không đóng phòng của server khác đang chạy
-    int interrupted = db_finish_interrupted_rooms();
-    if(interrupted != 0){
-        char detail[32];
-        snprintf(detail, sizeof(detail), "count=%d", interrupted);
-        log_event("INTERRUPTED_ROOMS", -1, NULL, detail);
-    }
+    log_startup_count("INTERRUPTED_ROOMS", db_finish_interrupted_rooms());
+    log_startup_count("RESTORED_ROOMS", room_restore_waiting());
     printf("[SERVER] Dang lang nghe cong %d (Ctrl+C de dung)\n", port);
     fflush(stdout);
 

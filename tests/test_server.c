@@ -29,6 +29,33 @@ static void test_startup_errors(void){
     CHECK(rename("db_tam", "database") == 0);
 }
 
+/* Chạy server_main qua socket thật: phục vụ, dừng, khởi động lại vẫn còn phòng chờ */
+static void test_restart_keeps_waiting_room(void){
+    char byte;
+    int port = free_port();
+    pid_t pid = start_server(port, "90");
+    int owner = login(port, "chu_phong");
+    CHECK_STR(request(owner, OP_CREATE_ROOM, "Chờ|3|60"), "100|Room created|1");
+    CHECK(stop_server(pid) == 0);
+    CHECK(read(owner, &byte, 1) <= 0);
+    close(owner);
+
+    pid = start_server(port, "90");
+    owner = connect_to(port);
+    CHECK_STR(request(owner, OP_LOGIN, "chu_phong|123"), "100|Login OK");
+    CHECK_STR(request(owner, OP_LIST_ROOMS, ""), "100|1\n1|Chờ|Ngẫu nhiên|chu_phong|1|WAITING\n");
+    int guest = login(port, "khach");
+    CHECK_STR(request(guest, OP_JOIN_ROOM, "1"), "100|Joined room");
+    CHECK_STR(request(owner, OP_START_EXAM, ""), "100|Exam started");
+    CHECK(STARTS_WITH(read_reply(owner, NULL), "100|3|60|1\n"));
+    CHECK(STARTS_WITH(read_reply(guest, NULL), "100|3|60|1\n"));
+    CHECK(stop_server(pid) == 0);
+    close(owner);
+    close(guest);
+    CHECK(strstr(read_file("server.log"), "event=RESTORED_ROOMS user=- count=1") != NULL);
+    CHECK(unlink(DB_DEFAULT_PATH) == 0 && unlink("server.log") == 0);
+}
+
 static void test_tcp_server(void){
     char byte;
     // Cố định đáp án trong CSDL tạm để kiểm tra điểm của người mất kết nối.
@@ -137,7 +164,10 @@ int main(int argc, char **argv){
     signal(SIGPIPE, SIG_IGN);
     silence_stdout();
     enter_temp_dir(dir);
-    if(unit) test_startup_errors();
+    if(unit){
+        test_startup_errors();
+        test_restart_keeps_waiting_room();
+    }
     if(integration) test_tcp_server();
     remove_temp_dir(dir);
     TEST_PASS();
