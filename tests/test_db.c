@@ -238,6 +238,31 @@ static void test_rooms(int alice_id){
     CHECK(db_finish_interrupted_rooms() == 1 && db_finish_interrupted_rooms() == 0);
     CHECK(db_check_room_finished(running) == ST_OK);
     CHECK(db_check_room_finished(waiting) == ST_ROOM_BAD_STATE);
+
+    /* Nạp lại phòng chờ: mỗi chủ phòng một phòng mới nhất, không quá số lượng cho phép */
+    WaitingRoom saved[4];
+    int newest, other_id, other_room;
+    CHECK(db_create_room("Chờ mới", alice_id, 7, 90, 4, &newest) == ST_OK);
+    CHECK(db_load_waiting_rooms(saved, 4) == 1);
+    CHECK(saved[0].id == newest && saved[0].num_questions == 7 && saved[0].duration == 90);
+    CHECK(saved[0].subject_id == 4);
+    CHECK_STR(saved[0].name, "Chờ mới");
+    CHECK_STR(saved[0].owner, "alice");
+    CHECK_STR(saved[0].subject, "Cơ sở dữ liệu");
+    CHECK(db_check_room_finished(waiting) == ST_ROOM_NOT_FOUND);
+    CHECK(db_check_room_finished(running) == ST_OK);
+
+    CHECK(sqlite3_exec(db_handle(), "INSERT INTO users (username, password_hash) VALUES ('chu_moi', 'x');",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    other_id = (int)sqlite3_last_insert_rowid(db_handle());
+    CHECK(db_create_room("Phòng hai", other_id, 3, 60, ANY_SUBJECT, &other_room) == ST_OK);
+    CHECK(db_load_waiting_rooms(saved, 4) == 2 && saved[0].id == newest && saved[1].id == other_room);
+    CHECK_STR(saved[1].subject, "Ngẫu nhiên");
+    CHECK(db_load_waiting_rooms(saved, 1) == 1 && saved[0].id == other_room);
+    CHECK(db_check_room_finished(newest) == ST_ROOM_NOT_FOUND);
+    CHECK(sqlite3_exec(db_handle(), "ALTER TABLE rooms RENAME TO tam;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(db_load_waiting_rooms(saved, 4) == -1);
+    CHECK(sqlite3_exec(db_handle(), "ALTER TABLE tam RENAME TO rooms;", NULL, NULL, NULL) == SQLITE_OK);
 }
 
 int main(void){

@@ -266,6 +266,38 @@ int db_finish_interrupted_rooms(void){
     return n;
 }
 
+int db_load_waiting_rooms(WaitingRoom *out, int cap){
+    db_lock();
+    sqlite3_stmt *st = prepare(
+        "DELETE FROM rooms WHERE status = 'waiting' AND id NOT IN (SELECT MAX(id) FROM rooms "
+        "WHERE status = 'waiting' GROUP BY creator_id ORDER BY MAX(id) DESC LIMIT ?);");
+    sqlite3_bind_int(st, 1, cap);
+    int ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+
+    int n = 0, rc = SQLITE_ERROR;
+    if(ok){
+        st = prepare(
+            "SELECT r.id, r.name, u.username, r.num_questions, r.duration_sec, "
+            "COALESCE(r.subject_id, 0), COALESCE(s.name, 'Ngẫu nhiên') "
+            "FROM rooms r JOIN users u ON u.id = r.creator_id "
+            "LEFT JOIN subjects s ON s.id = r.subject_id WHERE r.status = 'waiting' ORDER BY r.id;");
+        while((rc = sqlite3_step(st)) == SQLITE_ROW && n < cap){
+            WaitingRoom *r = &out[n++];
+            r->id = sqlite3_column_int(st, 0);
+            copy_text(st, 1, r->name, sizeof(r->name));
+            copy_text(st, 2, r->owner, sizeof(r->owner));
+            r->num_questions = sqlite3_column_int(st, 3);
+            r->duration = sqlite3_column_int(st, 4);
+            r->subject_id = sqlite3_column_int(st, 5);
+            copy_text(st, 6, r->subject, sizeof(r->subject));
+        }
+        sqlite3_finalize(st);
+    }
+    db_unlock();
+    return rc == SQLITE_DONE ? n : -1;
+}
+
 int db_list_finished_rooms(char *out, size_t cap, size_t *len){
     db_lock();
     sqlite3_stmt *st = prepare(

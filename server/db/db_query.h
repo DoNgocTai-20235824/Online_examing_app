@@ -1,6 +1,7 @@
 #ifndef DB_QUERY_H
 #define DB_QUERY_H
 
+#include "text.h"
 #include <stddef.h>
 
 #define MAX_TEXT_LEN    512
@@ -60,6 +61,20 @@ int db_finish_room(int room_id, const ExamScore *scores, int count, int total,
 
 /* Kết thúc các phòng đang thi dở từ lần chạy trước, gọi khi khởi động. @return Số phòng; -1 nếu lỗi */
 int db_finish_interrupted_rooms(void);
+
+typedef struct {
+    int  id;
+    char name[ROOM_NAME_MAX + 1];
+    char owner[USERNAME_MAX_LEN + 1];
+    int  num_questions;
+    int  duration;
+    int  subject_id;
+    char subject[MAX_SUBJECT_LEN];
+} WaitingRoom;
+
+/* Đọc các phòng chưa bắt đầu từ lần chạy trước. Mỗi chủ phòng chỉ giữ phòng mới nhất, phòng cũ hơn
+   hoặc vượt quá cap bị xóa khỏi CSDL. @return Số phòng; -1 nếu lỗi */
+int db_load_waiting_rooms(WaitingRoom *out, int cap);
 
 /* Mỗi dòng "id|tên|môn|chủ phòng|số người|FINISHED\n", mới nhất trước. @return Số dòng; -1 nếu lỗi */
 int db_list_finished_rooms(char *out, size_t cap, size_t *len);
