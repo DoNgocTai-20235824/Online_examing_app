@@ -44,6 +44,9 @@ Server tự tạo CSDL `database/exam.db` trong lần chạy đầu và ghi nh�
   Nếu phiên cũ chưa đóng, phiên mới sẽ thay phiên cũ nên không phải chờ.
 - **Server dừng giữa giờ thi:** khi chạy lại, phòng đang thi được chuyển sang "Đã kết thúc" để xem điểm
   của những người đã nộp. Bài chưa nộp không được khôi phục.
+- **Server dừng khi phòng chưa bắt đầu:** khi chạy lại, phòng vẫn ở trạng thái "Chưa bắt đầu" và chủ phòng
+  vẫn giữ chỗ. Những người khác cần vào lại phòng. Mỗi chủ phòng chỉ giữ lại phòng chờ mới nhất.
+
 ## Thiết kế
 
 ```
@@ -108,20 +111,24 @@ make loadtest CLIENTS=200 ROOMS=4    # load test
 
 | Phạm vi | Độ phủ |
 |---|---:|
-| Unit test | **94,90%** (2.233/2.353 dòng) |
-| Unit test và tích hợp | **98,05%** (2.307/2.353 dòng) |
+| Unit test | **97,63%** (2.345/2.402 dòng) |
+| Unit test và tích hợp | **98,08%** (2.356/2.402 dòng) |
+
+Riêng `server/server_main.c` đạt 90,00% khi chạy unit test và 96,67% khi thêm kiểm thử tích hợp. Unit test chạy
+`server_main()` trong tiến trình con và kết nối qua socket thật. Phần ngắt client im lặng được kiểm ở kiểm thử tích hợp.
+Số dòng có thể lệch vài dòng giữa các lần chạy do thời điểm chạy của các luồng.
 
 **Load test:** mỗi client đăng ký, đăng nhập, vào phòng, làm đề 50 câu. Một nửa nộp sớm, nửa còn lại để server
-tự thu bài, sau đó mỗi client gửi dồn 50 yêu cầu. Kết quả đo trên WSL, ngày 18/12/2026:
+tự thu bài, sau đó mỗi client gửi dồn 50 yêu cầu. Kết quả đo trên WSL, ngày 20/12/2026:
 
 | | 200 client, 4 phòng | 999 client, 10 phòng |
 |---|---:|---:|
 | Số lỗi | **0** | **0** |
-| p95 đăng ký | 61,5 ms | 229,7 ms |
-| p95 đăng nhập | 22,8 ms | 87,9 ms |
-| p95 nhận đề | 40,4 ms | 14,4 ms |
-| p95 nộp bài | 25,1 ms | 60,8 ms |
-| p95 xem kết quả | 67,1 ms | 419,1 ms |
+| p95 đăng ký | 65,1 ms | 395,8 ms |
+| p95 đăng nhập | 11,1 ms | 171,3 ms |
+| p95 nhận đề | 41,3 ms | 19,1 ms |
+| p95 nộp bài | 16,0 ms | 89,4 ms |
+| p95 xem kết quả | 55,0 ms | 388,0 ms |
 | Bài server tự thu khi hết giờ | 100 | 499 |
 
 p95: 95% yêu cầu hoàn thành trong thời gian này. CSDL của load test đặt trong thư mục tạm của Linux.

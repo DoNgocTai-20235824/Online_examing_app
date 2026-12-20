@@ -22,6 +22,28 @@ static Room start(ClientSession *owner){
     return room;
 }
 
+static void test_restore_waiting(void){
+    CHECK(room_restore_waiting() == 0);
+    ClientSession owner = member("chu_cu"), guest = member("khach");
+    int id, other;
+    CHECK(db_create_room("Phòng cũ", owner.user_id, 3, 60, ANY_SUBJECT, &id) == ST_OK);
+    CHECK(room_restore_waiting() == 1);
+    CHECK(room_format_list(g_payload, sizeof(g_payload)) == 1);
+    char expected[128];
+    snprintf(expected, sizeof(expected), "%d|Phòng cũ|Ngẫu nhiên|chu_cu|1|WAITING\n", id);
+    CHECK_STR(g_payload, expected);
+
+    /* Dùng tiếp được như phòng vừa tạo */
+    CHECK(room_create(&owner, "Khác", 2, 60, ANY_SUBJECT, &other) == ST_ROOM_BAD_STATE);
+    CHECK(room_join(&guest, id) == ST_OK);
+    Room room = start(&owner);
+    CHECK(room.id == id && room.member_count == 2 && strlen(room.answers) == 3);
+    CHECK(room_submit_exam(&guest, room.answers, time(NULL)) == ST_OK);
+    ExamNotice notices[2];
+    CHECK(room_tick(room.end_time, notices, 2) == 2);
+    CHECK(notices[0].correct == 0 && notices[1].correct == 3);
+}
+
 static void test_scoring_and_time(void){
     ClientSession an = member("an"), binh = member("binh"), chi = member("chi");
     ExamNotice notices[8];
@@ -295,6 +317,7 @@ static void test_collect_in_one_transaction(void){
 int main(void){
     silence_stdout();
     open_memory_db(1);
+    test_restore_waiting();
     test_scoring_and_time();
     test_everyone_submitted();
     test_leave_waiting_room();

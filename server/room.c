@@ -99,38 +99,53 @@ static void finish_room(Room *room, ExamNotice *notices, size_t cap, size_t *cou
     log_event("FINISH_ROOM", room->id, NULL, "reason=time_up");
 }
 
+static void open_room(Room *room, const WaitingRoom *info){
+    memset(room, 0, sizeof(*room));
+    room->id = info->id;
+    memcpy(room->name, info->name, sizeof(room->name));
+    memcpy(room->owner, info->owner, sizeof(room->owner));
+    room->subject_id = info->subject_id;
+    memcpy(room->subject, info->subject, sizeof(room->subject));
+    room->num_questions = info->num_questions;
+    room->duration = info->duration;
+    room->state = ROOM_WAITING;
+    add_member(room, info->owner);
+}
+
+int room_restore_waiting(void){
+    static WaitingRoom saved[MAX_ROOMS];
+    pthread_mutex_lock(&g_lock);
+    int count = db_load_waiting_rooms(saved, MAX_ROOMS);
+    for(int i = 0; i < count; i++) open_room(&g_rooms[i], &saved[i]);
+    if(count > 0) g_room_count = count;
+    pthread_mutex_unlock(&g_lock);
+    return count;
+}
+
 int room_create(ClientSession *owner, const char *name, int num_questions,
                 int duration, int subject_id, int *out_room_id){
     if(!valid_room_name(name) || num_questions < 1 || num_questions > MAX_EXAM_QUESTIONS ||
        duration < MIN_EXAM_SECONDS || duration > MAX_EXAM_SECONDS)
         return ST_BAD_REQUEST;
 
-    char subject[MAX_SUBJECT_LEN];
+    WaitingRoom info = { .num_questions = num_questions, .duration = duration, .subject_id = subject_id };
+    snprintf(info.name, sizeof(info.name), "%s", name);
+    snprintf(info.owner, sizeof(info.owner), "%s", owner->username);
     int available;
-    int status = db_get_subject(subject_id, subject, &available);
+    int status = db_get_subject(subject_id, info.subject, &available);
     if(status != ST_OK) return status;
 
     status = ST_ROOM_BAD_STATE;
     pthread_mutex_lock(&g_lock);
     if(!active_room(owner->username)){
-        int id;
         Room *room = new_room_slot();
-        status = room ? db_create_room(name, owner->user_id, num_questions, duration, subject_id, &id)
+        status = room ? db_create_room(name, owner->user_id, num_questions, duration, subject_id, &info.id)
                       : ST_UNKNOWN_ERROR;
         if(status == ST_OK){
             if(room == &g_rooms[g_room_count]) g_room_count++;
-            memset(room, 0, sizeof(*room));
-            room->id = id;
-            snprintf(room->name, sizeof(room->name), "%s", name);
-            snprintf(room->owner, sizeof(room->owner), "%s", owner->username);
-            room->subject_id = subject_id;
-            memcpy(room->subject, subject, sizeof(room->subject));
-            room->num_questions = num_questions;
-            room->duration = duration;
-            room->state = ROOM_WAITING;
-            add_member(room, owner->username);
-            owner->current_room_id = id;
-            *out_room_id = id;
+            open_room(room, &info);
+            owner->current_room_id = info.id;
+            *out_room_id = info.id;
         }
     }
     pthread_mutex_unlock(&g_lock);
