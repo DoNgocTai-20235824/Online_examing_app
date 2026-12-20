@@ -49,6 +49,10 @@ typedef struct {
 int room_create(ClientSession *owner, const char *name, int num_questions,
                 int duration, int subject_id, int *out_room_id);
 
+/* Mở lại các phòng chưa bắt đầu, gọi một lần khi khởi động. Chủ phòng vẫn ở trong phòng,
+   người khác phải vào lại như khi mất kết nối. @return Số phòng; -1 nếu lỗi CSDL */
+int room_restore_waiting(void);
+
 int room_join(ClientSession *member, int room_id);
 
 /* out: bản sao của phòng để biết cần gửi đề cho ai. @return ST_* */
